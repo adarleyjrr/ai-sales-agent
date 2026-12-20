@@ -1,9 +1,15 @@
 # Application workflow
 
-Read the constitution before planning. Use the linked feature skills in .agents/skills. Read the corresponding SKILL.md directly if discovery is stale.
+Read the constitution before planning. Resolve linked skills under .agents/skills through their physical paths. Use the sibling agent-workflows checkout for the shared template and lifecycle script.
 
-- Use `$feature-start` for a new feature, pause or resume. It coordinates `$speckit-specify` once. Keep routine fixes outside this lifecycle.
-- Use the existing numbered spec directory. Clarify uncertainties, then plan, generate tasks and analyze consistency before implementation. Respect review boundaries.
-- For completion, check the acceptance evidence, run `$speckit-converge` and resolve gaps before `$feature-closeout`. Review-only requests stop at review.
-- This repository opts into status updates and concise returns only on the matching feature in the user's designated vault. Use the originating vault or local Git setting `feature.vault`. Use in-progress, paused and verified for vault status. Track deployment separately.
-- Leave edits unstaged unless asked to commit. Never publish client data.
+- Use `$feature-draft` for new briefs and draft edits. Use `$feature-start` for committed drafts or explicit resumes. It coordinates `$speckit-specify` once. Keep routine fixes outside the lifecycle.
+- Work in the existing numbered spec. Clarify, plan, generate tasks and analyze consistency before implementation.
+- Use `$feature-closeout` for pauses or delivery. Pause records reason, progress and next action. Delivery requires passing gates, evidence for each acceptance criterion and clean `$speckit-converge`. Record the summary in closure. Deployment is separate.
+- This app opts into the lifecycle script updating only the corresponding vault feature and its project link. Resolve the vault from local Git setting `feature.vault` or ~/dev/vault. Keep original requirements frozen after intake. Keep client and private data out of all tracked artifacts.
+- At every transition including pause, show affected files and suggest lowercase Conventional Commits for each changed repository. Leave changes unstaged and stop for review. Never start the next stage on commit approval alone.
+
+## Python checks
+
+Use Python 3.12. Run `make setup` initially and after dependency changes. Pin direct dependencies in requirements/runtime.txt or requirements/dev.txt. Run `make format` and `make check` after Python changes. Keep routine tests independent of network access and credentials.
+
+For AI changes, run relevant cases with `make eval` separately. Report checks skipped or blocked, regressions and whether integrations were simulated. Never count an empty suite as passing evidence.
