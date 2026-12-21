@@ -8,6 +8,16 @@
 
 **Input**: f01 · [Conversational intake](handoff.md) · [Source revision](source.json)
 
+## Clarifications
+
+### Session 2026-12-20
+
+- Q: How should the system recognize a retried customer message and prevent duplicate processing? → A: Require a caller-supplied message ID unique within the conversation. Return the original result on retry without processing again.
+- Q: What should happen when a customer sends another message after confirming their order summary? → A: Freeze the confirmed lead and retain subsequent messages for sales without restarting automated intake.
+- Q: What should happen when a customer below the minimum order declines sales assistance? → A: Stop questioning, retain the lead and resume intake if the customer revises the quantity.
+- Q: What should happen when a customer provides the last required detail and asks an unsupported product question in the same message? → A: Save both, offer the sales choice first and show the summary if the customer continues.
+- Q: Who should be allowed to submit messages to a conversation in this first version? → A: Only an authenticated internal caller that verifies the customer owns the conversation before forwarding a message.
+
 ## User Scenarios & Testing
 
 ### User Story 1 - Confirm an accurate order summary (Priority: P1)
@@ -22,8 +32,9 @@ As a customer, I can describe my order in Brazilian Portuguese, correct it in my
 
 1. **Given** a new conversation, **when** the customer says “Oi, sou o André, tenho um restaurante em Campinas e preciso de 50 uniformes”, **then** capture all five facts, leave intended use unknown and ask one relevant question.
 2. **Given** a question about intended use, **when** André replies “Pra cozinha. Na verdade, vou precisar de 60”, **then** record kitchen use and 60 uniforms, retain both messages and preserve unrelated facts.
-3. **Given** the phone number completes the required details, **when** the assistant summarizes the order, **then** show 60 and ask for confirmation. A correction requires a fresh summary and approval if still eligible. Confirmation ends qualification questions.
+3. **Given** the phone number completes the required details, **when** the assistant summarizes the order, **then** show 60 and ask for confirmation. Before approval, a correction requires a fresh summary and approval if still eligible. Confirmation ends qualification questions.
 4. **Given** a summary awaiting approval, **when** the customer withdraws the phone number, **then** clear only that value, request it again and prevent approval of the outdated summary.
+5. **Given** a confirmed summary for 60 uniforms, **when** the customer later requests 70, **then** retain the new message for sales, keep the confirmed summary at 60 and ask no further qualification questions.
 
 ### User Story 2 - Check the minimum without guessing (Priority: P1)
 
@@ -36,7 +47,7 @@ As a customer, I can continue when I know I meet the minimum even if I am still 
 **Acceptance Scenarios**:
 
 1. **Given** an unknown count, **when** the customer answers “sim” to the 20-piece minimum question, **then** request summary approval immediately, showing the minimum acknowledgment and leaving the count unknown.
-2. **Given** 20 pieces qualify, **when** the customer corrects the count to 19, **then** revoke eligibility, explain the minimum and offer sales help. Declining creates no request. Accepting records an unqualified request.
+2. **Given** 20 pieces qualify, **when** the customer corrects the count to 19, **then** revoke eligibility, explain the minimum and offer sales help. Accepting records an unqualified request. Declining creates no request and stops questioning. If the customer later revises 19 to 20 with all required details still present, show the summary for approval immediately.
 3. **Given** a minimum of 30 and an exact count requirement, **when** the customer answers yes to the question mentioning 30, **then** ask for the count. An exact 30 permits summary review.
 4. **Given** the customer withdraws the only evidence of eligibility, **when** the order is reassessed, **then** ask about the minimum again.
 
@@ -53,6 +64,7 @@ As a customer, I can ask for a person or save a product question for sales while
 1. **Given** an unsupported product question, **when** the customer elects to continue, **then** save the question for sales and resume from the next missing detail. Choosing immediate help instead ends intake with the question and partial summary.
 2. **Given** any unfinished conversation, **when** the customer requests a person directly, **then** record the request and reason immediately without requiring more details or marking the lead complete.
 3. **Given** an ambiguous city, **when** two attempts to clarify it fail, **then** flag the city for sales, retain known details and end intake without a third attempt. An ambiguous optional detail never causes escalation.
+4. **Given** only the phone number is missing, **when** the customer provides it and asks an unsupported product question, **then** save both and ask only the sales choice. Continuing prompts summary review with the phone number. Choosing immediate help records the question and updated details without approving the lead.
 
 ### Edge Cases
 
@@ -66,14 +78,14 @@ As a customer, I can ask for a person or save a product question for sales while
 ### Functional Requirements
 
 - **FR-001**: Accept name, email, phone, city, business type, product, quantity, intended use and deadline in any order. Interpret short answers in context and ask at most one relevant question per reply in Brazilian Portuguese.
-- **FR-002**: Apply supplied facts, corrections and explicit withdrawals only. Preserve unmentioned details and ordered history. Recompute missing requirements and eligibility after each change. Trace each fact to supporting customer messages.
+- **FR-002**: During active intake, apply supplied facts, corrections and explicit withdrawals only. Preserve unmentioned details and ordered history. Recompute missing requirements and eligibility after each change. Trace each fact to supporting customer messages.
 - **FR-003**: Use one configurable policy for required details, quantity rules, below-minimum response, clarification limits and wording. All collected details outside the required set are optional except quantity, which has its own rule. Policy changes must work without rewriting questions or decision rules.
 - **FR-004**: Track exact count, estimates and minimum acknowledgment separately. When the count is unknown and minimum evidence is missing, ask “Nosso pedido mínimo é de {mínimo} peças. Você sabe se vai precisar de pelo menos essa quantidade?” Substitute the current minimum. A contradictory correction supersedes prior evidence.
-- **FR-005**: Below the minimum, explain the threshold and offer sales assistance. Keep the lead unqualified and record a request only upon acceptance.
-- **FR-006**: Once all requirements are met, present the current summary immediately. Only explicit approval of that summary makes a lead complete and ready for normal sales handoff. A change invalidates pending approval.
+- **FR-005**: Below the minimum, explain the threshold and offer sales assistance. Keep the lead unqualified and record a request only upon acceptance. If the customer declines, retain the lead and stop questioning. Resume intake and reassess eligibility when the customer revises the quantity.
+- **FR-006**: During active intake, present the current summary as soon as all requirements are met and no sales choice is pending. Only explicit approval of that summary makes a lead complete and ready for normal sales handoff. A change invalidates pending approval. After approval, preserve the confirmed lead and summary unchanged. Retain subsequent customer messages in the conversation history for sales without reopening intake.
 - **FR-007**: Count unsuccessful clarifications separately for each ambiguous required detail. At the limit or on a direct request for a person, stop automated intake and record the reason, unresolved details and partial summary. After human takeover, suppress automated replies until an authorized operator resumes them.
-- **FR-008**: Save unsupported questions without asserting product facts. Ask “Ainda não tenho essa informação. Quer terminar o cadastro e levar essa dúvida para a equipe de vendas ou prefere falar com alguém agora?” Honor either choice.
-- **FR-009**: Each successful turn must return the conversation identifier, reply, current lead, missing requirements and status. Isolate customer records across conversations and preserve them through restarts. Reject invalid interpretations before changing any record. Replaying an event must never duplicate a sales request.
+- **FR-008**: During active intake, save unsupported questions without asserting product facts. Ask “Ainda não tenho essa informação. Quer terminar o cadastro e levar essa dúvida para a equipe de vendas ou prefere falar com alguém agora?” If the same message satisfies the final requirement, save the details and ask the sales choice before showing the summary. If the customer continues and remains eligible, show the summary for separate approval immediately. If they request immediate help, end intake with a sales request.
+- **FR-009**: Accept messages only from an authenticated internal caller. The caller must verify that the conversation belongs to the customer before forwarding any message, including a retry. Each successful turn must return the conversation identifier, reply, current lead, missing requirements and status. Isolate customer records across conversations and preserve them through restarts. Reject invalid interpretations before changing any record. Require a caller-supplied message ID unique within each conversation. A retry of a successfully processed message with the same ID in that conversation must return the original result without reprocessing or changing history, lead state or sales requests.
 - **FR-010**: Support repeatable offline checks without credentials and separate live evaluations using the same synthetic messages, context and expected facts across providers. Report discrepancies, unsupported assumptions, latency and usage. Exclude sensitive content from logs and evaluation records.
 
 ### Key Entities
@@ -87,12 +99,13 @@ As a customer, I can ask for a person or save a product question for sales while
 
 ### Measurable Outcomes
 
-- **SC-001**: In every scripted correction and withdrawal case, the next reply reflects the change, preserves all unrelated facts and asks zero questions about already resolved details.
-- **SC-002**: Every eligible case reaches summary review in the same turn that satisfies the final requirement, even with zero optional details. Zero unconfirmed summaries enter normal handoff.
+- **SC-001**: In every scripted correction and withdrawal case during active intake, the next reply reflects the change, preserves all unrelated facts and asks zero questions about already resolved details.
+- **SC-002**: During active intake, every eligible case reaches summary review on the turn that satisfies the final requirement, even with zero optional details. If an unsupported question makes a sales choice necessary, review occurs on the turn the eligible customer chooses to continue instead. Zero unconfirmed summaries enter normal handoff.
 - **SC-003**: All quantity boundary and policy override cases in Story 2 yield the expected decision without inventing a count.
-- **SC-004**: Each accepted or required escalation produces exactly one request, including after replay. Declined offers produce zero. No clarification exceeds its field limit.
+- **SC-004**: Each accepted or required escalation produces exactly one request, including after replay. Identical text with a new ID counts as a new turn. Reusing an ID in a different conversation never returns the first conversation’s result. Declined offers produce zero. No clarification exceeds its field limit.
 - **SC-005**: Two interleaved conversations retain their full separate histories through restart, with zero unintended changes after either failure case.
 - **SC-006**: A live evaluation report covers all seven source examples and identifies every disagreement with the expected facts or uncertainty.
+- **SC-007**: Reject every unauthenticated submission at intake. The internal caller must block every attempt by one customer to submit a message to another customer’s conversation, even with a valid conversation and message ID. In both cases, disclose no conversation data and change no records.
 
 ## Assumptions
 
