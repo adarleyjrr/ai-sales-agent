@@ -14,11 +14,13 @@ Require Ruff, BasedPyright and a nonempty pytest suite with sockets blocked, fak
 
 | Scenario | Expected evidence |
 | --- | --- |
-| Story 1, SC-001 and SC-002 | Replay the handoff's André example. Verify five initial facts, unknown use, then kitchen and 60. Add a synthetic phone, withdraw it, attempt stale approval, restore it and confirm. A later 70 appears only in history. Assert every reply asks at most one question. |
-| Story 2, SC-003 | Supply four required facts only. Check the exact minimum wording, yes with null count, withdrawal, estimate, 20 → 19, accept and decline in separate runs, then 19 → 20 after decline. Override to 30 with exact count required. Yes still needs a count. Vary required fields and the clarification limit independently. |
-| Story 3, SC-002 and SC-004 | Combine the final phone with a product question. Assert the exact sales choice, then branch to continue or immediate help. Check direct help, two failed city clarifications, optional ambiguity and takeover. Verify one request per escalation, none on decline, no automated reply until authorized resume and no normal readiness before approval. |
-| SC-004 and SC-005 | Interleave IDs, restart the service over retained fake storage, replay old IDs after updates and use the same text with a new ID. Assert exact snapshots, ordered history and call counts. Inject timeout and invalid extraction separately. Compare all stored records before and after each failure. |
+| Story 1, SC-001 and SC-002 | Replay the handoff's André example. Verify five initial facts, unknown use, then kitchen and 60. Add a synthetic phone, withdraw it, attempt stale approval, restore it and confirm. A later 70 appears only in history. Separately reject a summary without details, answer “sim” and require a fresh review before approval. Assert every reply asks at most one question. |
+| Story 2, SC-003 | Supply four required facts only. Check the exact minimum wording, yes with null count, withdrawal, estimate, 20 → 19, accept and decline in separate runs, then 19 → 20 after decline. Override to 30 with exact count required. Yes still needs a count. Dispute 20 with “15 ou 25”, require clarification without review or an offer, then resolve it. After declining at 19, save a product question silently and resume at 20. Vary required fields and the clarification limit independently. |
+| Story 3, SC-002 and SC-004 | Combine the final phone with a product question. Assert the exact sales choice, then branch to continue or immediate help. Combine the final phone with direct help and verify one updated request without review or reply. Check direct help, two failed city clarifications, optional ambiguity and takeover. Verify one request per escalation, none on decline, no automated reply until authorized resume and no normal readiness before approval. |
+| SC-004 and SC-005 | Interleave IDs, restart the service over retained fake storage, replay old IDs after updates and use the same text with a new ID. Assert exact snapshots, ordered history and call counts. Inject timeout and invalid extraction separately, including an exact 15 with a positive answer to 20. Verify a clear correction from 50 to 15 succeeds. Compare all stored records before and after each failure. |
 | SC-007 | Reject missing and bad tokens. Simulate a forwarding caller rejecting a different customer's known IDs before HTTP. Independently attempt a mismatched owner at intake. Assert no disclosed records, extraction calls or writes, including retries. |
+
+Check [runtime limits](plan.md#runtime-limits) with a fake clock and stub SDK. Reject invalid configuration, bound retries and backoff, and verify rollback and successful retry with the same ID after timeout.
 
 ## HTTP and persistence smoke test
 
@@ -46,7 +48,7 @@ Run the planned PostgreSQL integration suite against an isolated test database w
 uv run --no-project python -m pytest -o addopts= integration/
 ```
 
-Require simultaneous first-turn retries, distinct concurrent messages, repeated escalation, rollback after injected write failure and owner mismatch. Check one extraction per committed duplicate pair, one request per escalation and no partial records. Require a dedicated TEST_DATABASE_URL and refuse the application database.
+Require simultaneous first-turn retries, distinct concurrent messages, lock timeout and retry for both messages and operator events, repeated escalation, rollback after injected write failure and owner mismatch. Check one extraction per committed duplicate pair, one request per escalation and no partial records. Require a dedicated TEST_DATABASE_URL and refuse the application database.
 
 ## Live evaluation (SC-006)
 

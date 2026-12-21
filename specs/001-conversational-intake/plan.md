@@ -17,6 +17,12 @@ Build one internal FastAPI message endpoint over a transport-independent Python 
 | Scope | One endpoint, one authenticated forwarding service, isolated simultaneous conversations, seven live examples. No retrieval, CRM, live transfer, WhatsApp or deployment. |
 | Constraints | Keep the five provisional rules configurable and confirm them before a pilot. Use synthetic data. No sensitive content in tracked artifacts, logs or evaluation traces. |
 
+### Runtime limits
+
+Use deployment settings independent of qualification policy. Default to a 10-second total extraction deadline (GEMINI_TIMEOUT_SECONDS), one attempt including the first call (GEMINI_MAX_ATTEMPTS) and a 2-second conversation lock wait (INTAKE_LOCK_TIMEOUT_SECONDS). Require positive integers at startup. These are configurable development defaults, not service guarantees.
+
+Start the extraction deadline after acquiring the lock. Include all attempts and backoff in that budget, cap each call at the remaining time and prevent additional SDK retries. Retry only transient provider failures within both limits. Apply the lock wait to messages and operator commands. On timeout, roll back, release the lock and return the contract's unavailable error. A caller can retry with the same ID.
+
 ## Constitution check
 
 Against [constitution v1.0.0](../../.specify/memory/constitution.md). Both reviews assess the design. Delivery evidence remains outstanding.
