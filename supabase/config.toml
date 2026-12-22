@@ -1,0 +1,28 @@
+project_id = "ai-sales-agent"
+[db]
+port = 54522
+shadow_port = 54520
+major_version = 17
+[db.seed]
+enabled = false
+[db.pooler]
+enabled = false
+[api]
+enabled = false
+port = 54521
+[studio]
+enabled = false
+port = 54523
+[local_smtp]
+enabled = false
+port = 54524
+[auth]
+enabled = false
+[realtime]
+enabled = false
+[storage]
+enabled = false
+[edge_runtime]
+enabled = false
+[analytics]
+enabled = false

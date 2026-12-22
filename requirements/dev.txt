@@ -2,3 +2,4 @@ ruff==0.17.7
 basedpyright==1.40.2
 pytest==8.4.2
 pytest-socket==0.7.0
+httpx==0.28.1

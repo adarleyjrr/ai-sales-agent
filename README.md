@@ -1,14 +1,22 @@
 # ai-sales-agent
 
-A planned Python assistant for inbound sales. The first demo will qualify leads in Brazilian Portuguese, answer product questions from approved documents and pass a concise summary to a salesperson. Start with a simulated inbox and CRM.
+Internal Brazilian Portuguese order intake. The forwarding service authenticates customers, verifies their conversation assignments on every attempt and deduplicates deliveries. Suppress queued replies during takeover. See the [message contract](specs/001-conversational-intake/contracts/messages.md).
 
 ## Development
 
-Use Python 3.12 and Make. Run `make setup` to create the local virtual environment and install pinned runtime and development dependencies. Repeat after dependency changes.
+Install uv and run `make setup` initially and after dependency changes. It verifies the Python 3.12 lock and syncs .venv. After editing exact pins regenerate it with
 
-- `make format` fixes lint issues, sorts imports and formats Python files.
-- `make check` runs Ruff lint and format checks, BasedPyright in standard mode and offline pytest tests. Python sockets are blocked by default.
-- `make eval` explicitly runs pytest in `evals/` with sockets enabled. Review provider settings and costs before running live cases. Until the first evaluation is added, pytest reports no tests and exits unsuccessfully.
+```sh
+uv pip compile --python-version 3.12 --universal requirements/runtime.txt requirements/dev.txt --no-header -o requirements/locked.txt
+```
+
+- `make format` fixes lint and formats Python.
+- `make check` runs Ruff, BasedPyright and offline tests with network sockets blocked (asyncio uses a local Unix socket pair).
+- `uv run --no-project --env-file .env python -m pytest -o addopts= integration/` requires an isolated TEST_DATABASE_URL and a separate DATABASE_URL. See [database setup](docs/homeserver.md).
+- `make eval` reads private .env and runs seven synthetic Gemini cases with network access. Provider charges may apply.
+
+For live use supply GEMINI_API_KEY and an explicit GEMINI_MODEL privately. The service also needs DATABASE_URL and INTAKE_SERVICE_TOKEN. Use positive integers for GEMINI_TIMEOUT_SECONDS (10 total), GEMINI_MAX_ATTEMPTS (1 including first), INTAKE_LOCK_TIMEOUT_SECONDS (2). Start behind a protected tunnel with
+`uv run --no-project --env-file .env python -m uvicorn ai_sales_agent.api:app --app-dir src --host 127.0.0.1 --no-access-log`. Never expose the endpoint publicly.
 
 ## Repository layout
 

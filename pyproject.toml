@@ -1,5 +1,5 @@
 [tool.pyright]
-include = ["src", "tests", "evals"]
+include = ["src", "tests", "evals", "integration"]
 extraPaths = ["src"]
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
@@ -16,4 +16,4 @@ extend-select = ["I"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "--disable-socket"
+addopts = "--disable-socket --allow-unix-socket"

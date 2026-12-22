@@ -6,3 +6,16 @@ __pycache__/
 !.env.example
 .DS_Store
 .ruff_cache/
+venv/
+dist/
+*.egg-info/
+*.pyc
+Thumbs.db
+*.tmp
+*.swp
+.vscode/
+.idea/
+*.log
+supabase/.temp/
+supabase/.branches/
+.evals/
