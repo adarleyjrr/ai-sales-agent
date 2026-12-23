@@ -13,10 +13,14 @@ uv pip compile --python-version 3.12 --universal requirements/runtime.txt requir
 - `make format` fixes lint and formats Python.
 - `make check` runs Ruff, BasedPyright and offline tests with network sockets blocked (asyncio uses a local Unix socket pair).
 - `uv run --no-project --env-file .env python -m pytest -o addopts= integration/` requires an isolated TEST_DATABASE_URL and a separate DATABASE_URL. See [database setup](docs/homeserver.md).
-- `make eval` reads private .env and runs seven synthetic Gemini cases with network access. Provider charges may apply.
+- `make eval` reads private .env and runs twelve synthetic Gemini cases with network access. Provider charges may apply.
 
-For live use supply GEMINI_API_KEY and an explicit GEMINI_MODEL privately. The service also needs DATABASE_URL and INTAKE_SERVICE_TOKEN. Use positive integers for GEMINI_TIMEOUT_SECONDS (10 total), GEMINI_MAX_ATTEMPTS (1 including first), INTAKE_LOCK_TIMEOUT_SECONDS (2). Start behind a protected tunnel with
+For live use supply GEMINI_API_KEY and an explicit GEMINI_MODEL privately. The service also needs DATABASE_URL and INTAKE_SERVICE_TOKEN. Use positive integers for GEMINI_TIMEOUT_SECONDS (10 total), GEMINI_MAX_ATTEMPTS (1 including first), INTAKE_LOCK_TIMEOUT_SECONDS (2) and INTAKE_TIMEOUT_SECONDS (20 for the entire message or operator command, including database work and extraction). The shorter remaining limit applies at each step. Retry an unavailable operation with the original ID. Start behind a protected tunnel with
 `uv run --no-project --env-file .env python -m uvicorn ai_sales_agent.api:app --app-dir src --host 127.0.0.1 --no-access-log`. Never expose the endpoint publicly.
+
+Apply both migrations before using the database. The second migration synchronizes existing request snapshots with the resolution flag and keeps them consistent on resume. It preserves the application role’s column-level update grant.
+
+Override Portuguese wording with `QualificationPolicy.templates`. Overrides must preserve each default’s placeholders and question count. The policy version includes the selected wording.
 
 ## Repository layout
 

@@ -1,5 +1,7 @@
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -7,7 +9,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from ..models import Conversation, Message, OperatorEvent, Record, SalesRequest, Turn
-from ..ports import Caller, Forbidden, Unavailable
+from ..ports import Caller, Forbidden, Unavailable, remaining
 
 
 def encode(record: Record):
@@ -106,10 +108,60 @@ class Unit:
         )
 
 
+# Bound DNS and multi-host connection setup separately from transaction work.
+_connectors = ThreadPoolExecutor(max_workers=8, thread_name_prefix="postgres-connect")
+
+
+class Connection(psycopg.Connection):
+    def wait(
+        self, gen: Any, interval: float = 0.1, timeout: float | None = None
+    ) -> Any:
+        # Include network stalls, rollback and COMMIT in the same wall-clock budget.
+        try:
+            return super().wait(
+                gen,
+                interval,
+                remaining(timeout if timeout is not None else self.operation_timeout)
+                if self.operation_timeout
+                else timeout,
+            )
+        except (psycopg.OperationalError, Unavailable):
+            self.close()
+            raise
+
+    operation_timeout: int | None = None
+
+    def execute(self, query: Any, params: Any = None, **kwargs: Any):
+        # A disconnected client may leave a statement running on the server.
+        # Reduce its limit as the operation spends time in other calls.
+        if self.operation_timeout:
+            ms = max(1, int(remaining(self.operation_timeout) * 1000))
+            super().execute(
+                "select set_config('statement_timeout',%s,true)", (f"{ms}ms",)
+            )
+        return super().execute(query, params, **kwargs)
+
+
+def close_late(future):
+    if not future.cancelled() and future.exception() is None:
+        future.result().close()
+
+
 class Postgres:
-    def __init__(self, url: str, timeout: int = 2):
+    def __init__(self, url: str, timeout: int = 2, operation_timeout: int = 20):
         self.url = url
         self.timeout = timeout
+        self.operation_timeout = operation_timeout
+
+    def connect(self):
+        wait = remaining(5)
+        future = _connectors.submit(Connection.connect, self.url, connect_timeout=5)
+        try:
+            return future.result(timeout=wait)
+        except TimeoutError:
+            future.cancel()
+            future.add_done_callback(close_late)
+            raise Unavailable from None
 
     @contextmanager
     def lock(self, id: UUID, caller: Caller):
@@ -117,7 +169,8 @@ class Postgres:
             hashlib.blake2b(id.bytes, digest_size=8).digest(), signed=True
         )
         try:
-            with psycopg.connect(self.url, connect_timeout=5) as connection:
+            with self.connect() as connection:
+                connection.operation_timeout = self.operation_timeout
                 connection.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
                 connection.execute(
                     "select set_config('lock_timeout',%s,true)", (f"{self.timeout}s",)

@@ -1,10 +1,13 @@
+import pytest
+
 from .fakes import change, facts
 
 
 def test_andre(chat):
     a = chat.send(
-        *facts[:3],
-        change("business_type", "restaurante"),
+        *facts[:2],
+        facts[2] | {"classification": "uniform"},
+        change("business_type", "restaurante") | {"classification": "restaurant"},
         change("quantity", 50),
         text="Oi, sou o André, tenho um restaurante em Campinas e preciso de 50 uniformes",
     )
@@ -53,3 +56,39 @@ def test_rejection(chat):
     assert "maio" in chat.send(change("city", "Santos"), answer="yes").reply
     assert chat.state.lead.pending_review.presenting_turn == 4
     assert chat.send(intent="approve_summary", text="confirmo").status == "confirmed"
+
+
+def test_classification_lifetime(chat):
+    business = change("business_type", "bistrô") | {"classification": "restaurant"}
+    uniform = change("product", "fardas") | {"classification": "uniform"}
+    chat.send(business)
+    chat.send(
+        change("business_type", "loja de restaurante") | {"classification": "other"}
+    )
+    assert "cozinha" not in chat.send(uniform).reply
+    assert "cozinha" in chat.send(business).reply
+    assert "cozinha" not in chat.send().reply
+
+
+def test_negative_classification(chat):
+    r = chat.send(
+        change("business_type", "restaurante") | {"classification": "other"},
+        facts[2] | {"classification": "uniform"},
+    )
+    assert "cozinha" not in r.reply
+
+
+@pytest.mark.parametrize("already_rejected", [True, False])
+def test_interrupted_correction(chat, already_rejected):
+    chat.send(*facts, change("quantity", 20))
+    if already_rejected:
+        chat.send(answer="no")
+    assert (
+        chat.send(
+            questions=["Qual tecido?"], answer="none" if already_rejected else "no"
+        ).status
+        == "product_choice"
+    )
+    assert "corrigir" in chat.send(intent="continue_intake").reply
+    assert chat.send(answer="yes").status == "awaiting_confirmation"
+    assert chat.send(answer="yes").status == "confirmed"

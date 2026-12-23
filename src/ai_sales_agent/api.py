@@ -18,6 +18,7 @@ class Limits:
     timeout: int
     attempts: int
     lock: int
+    operation: int
 
     @classmethod
     def load(cls):
@@ -31,6 +32,7 @@ class Limits:
             positive("GEMINI_TIMEOUT_SECONDS", "10"),
             positive("GEMINI_MAX_ATTEMPTS", "1"),
             positive("INTAKE_LOCK_TIMEOUT_SECONDS", "2"),
+            positive("INTAKE_TIMEOUT_SECONDS", "20"),
         )
 
 
@@ -59,7 +61,7 @@ def create_app(
             from .adapters.gemini import Gemini
             from .adapters.postgres import Postgres
 
-            store = Postgres(os.environ["DATABASE_URL"], limits.lock)
+            store = Postgres(os.environ["DATABASE_URL"], limits.lock, limits.operation)
             token = os.environ["INTAKE_SERVICE_TOKEN"]
             extractor = Gemini.live(
                 os.environ["GEMINI_API_KEY"],

@@ -1,4 +1,3 @@
-import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -23,7 +22,11 @@ class Record(Model):
     schema_version: Literal[1] = 1
 
 
+Classification = Literal["restaurant", "uniform", "other"]
+
+
 class Fact(Record):
+    classification: Classification | None = None
     value: Text
     message_ids: list[Text] = Field(min_length=1)
 
@@ -149,6 +152,7 @@ class Context(Model):
 
 
 class Change(Model):
+    classification: Classification | None = None
     field: FieldName
     op: Literal["set", "clear", "ambiguous", "estimate", "exact"]
     value: Text | NonNegativeInt | None
@@ -171,51 +175,9 @@ class Extraction(Model):
     minimum: Minimum | None = None
 
 
-def contains_number(span: str, n: int) -> bool:
-    words = [
-        "zero",
-        "um",
-        "dois",
-        "três",
-        "quatro",
-        "cinco",
-        "seis",
-        "sete",
-        "oito",
-        "nove",
-        "dez",
-        "onze",
-        "doze",
-        "treze",
-        "quatorze",
-        "quinze",
-        "dezesseis",
-        "dezessete",
-        "dezoito",
-        "dezenove",
-        "vinte",
-    ]
-    names = dict(enumerate(words)) | dict(
-        zip(
-            range(30, 101, 10),
-            [
-                "trinta",
-                "quarenta",
-                "cinquenta",
-                "sessenta",
-                "setenta",
-                "oitenta",
-                "noventa",
-                "cem",
-            ],
-        )
-    )
-    if 20 < n < 100 and n % 10:
-        names[n] = names[n // 10 * 10] + " e " + names[n % 10]
-    return bool(
-        re.search(rf"(?<!\d){n}(?!\d)", span)
-        or (n in names and re.search(rf"\b{names[n]}\b", span.lower()))
-    )
+def numeric_format(span: str, n: int) -> bool:
+    # Only compare a literal digit token. Interpretation of prose belongs to the model.
+    return not span.isdecimal() or int(span) == n
 
 
 def validate_result(ctx: Context, raw: object) -> Extraction:
@@ -225,7 +187,7 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
     if m and (
         m.threshold != ctx.threshold
         or m.evidence not in ctx.text
-        or not contains_number(m.evidence, m.threshold)
+        or not numeric_format(m.evidence, m.threshold)
     ):
         raise ValueError("minimum")
     if any(q not in ctx.text for q in x.questions):
@@ -246,6 +208,13 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
         if c.field in seen or c.evidence not in ctx.text:
             raise ValueError("evidence")
         seen.add(c.field)
+        if c.classification is not None:
+            allowed = {
+                "product": {"uniform", "other"},
+                "business_type": {"restaurant", "other"},
+            }
+            if c.op != "set" or c.classification not in allowed.get(c.field, set()):
+                raise ValueError("classification")
         if c.op in ("clear", "ambiguous"):
             if c.value is not None or (c.field == "quantity" and m):
                 raise ValueError("conflict")
@@ -253,15 +222,9 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
             if (
                 c.op not in ("exact", "estimate")
                 or not isinstance(c.value, int)
-                or not contains_number(c.evidence, c.value)
+                or not numeric_format(c.evidence, c.value)
             ):
                 raise ValueError("count")
-            if c.op == "exact":
-                numeral = rf"(?<!\d){c.value}(?!\d)"
-                uncertain = rf"\b(?:uns|umas|cerca de|aproximadamente|talvez sejam|mais ou menos)\s+{numeral}"
-                alternatives = rf"(?:{numeral}\s+ou\s+\d+|\d+\s+ou\s+{numeral})"
-                if re.search(uncertain + "|" + alternatives, ctx.text, re.IGNORECASE):
-                    raise ValueError("uncertain count")
             if (
                 c.op == "exact"
                 and answer is not None

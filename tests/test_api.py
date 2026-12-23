@@ -72,7 +72,12 @@ def test_http(client, chat, caplog):
 
 @pytest.mark.parametrize(
     "name",
-    ["GEMINI_TIMEOUT_SECONDS", "GEMINI_MAX_ATTEMPTS", "INTAKE_LOCK_TIMEOUT_SECONDS"],
+    [
+        "GEMINI_TIMEOUT_SECONDS",
+        "GEMINI_MAX_ATTEMPTS",
+        "INTAKE_LOCK_TIMEOUT_SECONDS",
+        "INTAKE_TIMEOUT_SECONDS",
+    ],
 )
 @pytest.mark.parametrize("value", ["0", "-1", "1.5"])
 def test_limits(monkeypatch, name, value):

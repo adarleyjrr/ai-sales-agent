@@ -28,7 +28,12 @@ def compare(case, x: Extraction):
     if any(c.op == "exact" for c in x.changes):
         fields.add("exact_count")
     unsupported = sorted((fields & set(case["forbidden"])) | extra)
+    labels = {c.field: c.classification for c in x.changes if c.classification}
+    wanted = case.get("classifications", {})
     differences = {
+        "classification": sorted(
+            k for k in labels.keys() | wanted.keys() if labels.get(k) != wanted.get(k)
+        ),
         "missing": sorted(expected.keys() - actual.keys()),
         "unexpected": sorted(extra),
         "value": sorted(
@@ -39,7 +44,15 @@ def compare(case, x: Extraction):
     return {k: v for k, v in differences.items() if v}, unsupported
 
 
-def run(extractor: Extractor, model: str, prompt: str, baseline=None):
+def run(
+    extractor: Extractor,
+    model: str,
+    prompt: str,
+    baseline=None,
+    *,
+    schema_version="unspecified",
+    config_version="unspecified",
+):
     rows = []
     for case in cases:
         ctx = Context(text=case["text"], facts=case["context"])
@@ -82,9 +95,12 @@ def run(extractor: Extractor, model: str, prompt: str, baseline=None):
     return {
         "model": model,
         "prompt": prompt,
+        "schema_version": schema_version,
+        "config_version": config_version,
         "suite": suite,
         "cases": rows,
-        "complete": len({r["id"] for r in rows if "error" not in r}) == 7 == len(rows),
+        "complete": bool(rows)
+        and len({r["id"] for r in rows if "error" not in r}) == len(cases) == len(rows),
         "passed": sum(r["passed"] for r in rows),
         "baseline": "compared" if comparable else "pending",
         "regressions": [

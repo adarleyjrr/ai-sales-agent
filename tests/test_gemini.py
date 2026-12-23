@@ -100,3 +100,45 @@ def test_total_deadline_releases_caller():
         assert g.clock() - start < 2
     finally:
         wait.set()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        VALID.replace('"answer": "none"', '"answer":"no","answer":"yes"'),
+        VALID.replace(
+            '"changes": []',
+            '"changes":[{"field":"city","field":"name","op":"set","value":"Ana","evidence":"Ana"}]',
+        ),
+    ],
+)
+def test_duplicate_keys_rollback(chat, payload):
+    from copy import deepcopy
+
+    from ai_sales_agent.intake import process_message
+
+    from .fakes import change, facts
+
+    chat.send(*facts, change("quantity", 20))
+    before = deepcopy(chat.records)
+    sdk = Mock()
+    sdk.models.generate_content.side_effect = [
+        response(payload),
+        response(json.dumps(output(answer="yes"))),
+    ]
+
+    def send():
+        return process_message(
+            chat.store,
+            Gemini(sdk, "test"),
+            chat.policy,
+            chat.caller,
+            chat.id,
+            "retry",
+            "Ana",
+        )
+
+    with pytest.raises(InvalidExtraction):
+        send()
+    assert chat.records == before
+    assert send().status == "confirmed"

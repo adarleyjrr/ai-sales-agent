@@ -1,4 +1,6 @@
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
+from time import monotonic
 from typing import Protocol
 from uuid import UUID
 
@@ -58,4 +60,31 @@ class Transaction(Protocol):
 
 
 class Store(Protocol):
+    operation_timeout: int
+
     def lock(self, id: UUID, caller: Caller) -> AbstractContextManager[Transaction]: ...
+
+
+_deadline: ContextVar[float | None] = ContextVar("operation_deadline", default=None)
+
+
+def remaining(limit: float) -> float:
+    end = _deadline.get()
+    if end is None:
+        return limit
+    left = end - monotonic()
+    if left <= 0:
+        raise Unavailable
+    return min(limit, left)
+
+
+@contextmanager
+def operation(store: Store, id: UUID, caller: Caller):
+    token = _deadline.set(monotonic() + store.operation_timeout)
+    try:
+        with store.lock(id, caller) as tx:
+            remaining(store.operation_timeout)
+            yield tx
+            remaining(store.operation_timeout)
+    finally:
+        _deadline.reset(token)

@@ -1,4 +1,5 @@
 import hashlib
+from string import Formatter
 from typing import TYPE_CHECKING, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
@@ -19,16 +20,71 @@ TextField = Literal[
 ]
 FieldName = TextField | Literal["quantity"]
 FIELDS = get_args(TextField)
-OFFERS = {
-    "offer_sales": "Nosso pedido mínimo é de {minimum} peças. Quer falar com a equipe de vendas?"
-}
+OFFERS = {"offer_sales": "offer_sales"}
 
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, validate_assignment=True)
 
 
+class Templates(Model):
+    model_config = ConfigDict(frozen=True)
+    label_name: str = "nome"
+    label_phone: str = "telefone"
+    label_city: str = "cidade"
+    label_product: str = "produto"
+    label_business_type: str = "tipo de negócio"
+    label_deadline: str = "prazo"
+    label_email: str = "e-mail"
+    label_delivery_destination: str = "destino da entrega"
+    label_intended_use: str = "uso pretendido"
+    name: str = "Qual é o seu nome?"
+    collect: str = "Pode informar {field}?"
+    clarify: str = "Pode esclarecer o seguinte dado: {field}?"
+    clarify_quantity: str = "Pode esclarecer a quantidade de peças?"
+    exact: str = "Qual é a quantidade exata de peças?"
+    minimum: str = "Nosso pedido mínimo é de {minimum} peças. Você sabe se vai precisar de pelo menos essa quantidade?"
+    use: str = "Os uniformes são para a equipe da cozinha, do salão ou para ambas?"
+    product_choice: str = "Ainda não tenho essa informação. Quer terminar o cadastro e levar essa dúvida para a equipe de vendas ou prefere falar com alguém agora?"
+    offer_sales: str = (
+        "Nosso pedido mínimo é de {minimum} peças. Quer falar com a equipe de vendas?"
+    )
+    correction: str = "O que você gostaria de corrigir?"
+    review: str = "{summary} Está tudo correto?"
+    confirmed: str = "Resumo confirmado. Obrigado!"
+    summary: str = "Resumo do pedido: {details}."
+    fact: str = "{field}: {value}"
+    count: str = "{count} peças"
+    estimate: str = "estimativa de {count} peças"
+    at_least: str = "pelo menos {minimum} peças"
+    below: str = "menos de {minimum} peças"
+
+    def label(self, field: str) -> str:
+        return getattr(self, f"label_{field}")
+
+    @model_validator(mode="after")
+    def validate_templates(self):
+        def slots(template: str):
+            return sorted(
+                (name, spec, conversion or "")
+                for _, name, spec, conversion in Formatter().parse(template)
+                if name is not None
+            )
+
+        for key, field in type(self).model_fields.items():
+            value = getattr(self, key)
+            default = field.default
+            if (
+                not value.strip()
+                or value.count("?") != default.count("?")
+                or slots(value) != slots(default)
+            ):
+                raise ValueError("Invalid template: " + key)
+        return self
+
+
 class QualificationPolicy(Model):
+    templates: Templates = Templates()
     required_fields: list[TextField] = Field(
         default_factory=lambda: ["name", "phone", "city", "product"]
     )
@@ -66,21 +122,35 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
             continue
         if c.field in s.unresolved_fields:
             s.unresolved_fields.remove(c.field)
+            if c.field == "quantity":
+                s.lead.quantity = Quantity()
         s.failed_attempts.pop(c.field, None)
         if c.field == "quantity":
-            if isinstance(c.value, int):
-                s.lead.quantity = (
-                    Quantity(exact_count=c.value, evidence={"exact_count": [mid]})
-                    if c.op == "exact"
-                    else Quantity(estimate=c.value, evidence={"estimate": [mid]})
+            old = s.lead.quantity
+            if not isinstance(c.value, int):
+                s.lead.quantity = Quantity()
+            elif c.op == "exact":
+                s.lead.quantity = Quantity(
+                    exact_count=c.value, evidence={"exact_count": [mid]}
                 )
             else:
-                s.lead.quantity = Quantity()
+                estimate = Quantity(estimate=c.value, evidence={"estimate": [mid]})
+                if old.threshold == s.policy_snapshot.minimum_quantity:
+                    estimate = Quantity(
+                        estimate=c.value,
+                        minimum_answer=old.minimum_answer,
+                        threshold=old.threshold,
+                        evidence={
+                            "estimate": [mid],
+                            "minimum_answer": old.evidence["minimum_answer"],
+                        },
+                    )
+                s.lead.quantity = estimate
         else:
             setattr(
                 s.lead,
                 c.field,
-                Fact(value=c.value, message_ids=[mid])
+                Fact(value=c.value, message_ids=[mid], classification=c.classification)
                 if isinstance(c.value, str)
                 else None,
             )
@@ -96,6 +166,12 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
         and not any(c.field == "quantity" and c.op != "estimate" for c in x.changes)
     ):
         answer = x.answer == "yes"
+    if (
+        x.minimum
+        and q.exact_count is not None
+        and (q.exact_count >= x.minimum.threshold) != answer
+    ):
+        q = Quantity()
     if answer is not None and (
         q.exact_count is None or "quantity" in s.unresolved_fields
     ):
@@ -159,4 +235,17 @@ def clarification_failed(s: "Conversation", x: "Extraction") -> bool:
     return any(
         s.failed_attempts.get(k, 0) >= s.policy_snapshot.max_clarification_attempts
         for k in pending
+    )
+
+
+def should_ask_use(s: "Conversation") -> bool:
+    lead = s.lead
+    return bool(
+        not s.asked_use
+        and not lead.intended_use
+        and not s.unresolved_fields
+        and lead.business_type
+        and lead.business_type.classification == "restaurant"
+        and lead.product
+        and lead.product.classification == "uniform"
     )

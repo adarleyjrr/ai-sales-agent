@@ -33,7 +33,7 @@ from .policy import (
     eligibility,
     missing,
 )
-from .ports import Caller, Extractor, Forbidden, InvalidExtraction, Store
+from .ports import Caller, Extractor, Forbidden, InvalidExtraction, Store, operation
 
 
 def public(s: Conversation) -> PublicLead:
@@ -94,12 +94,10 @@ def decide(s: Conversation, x: Extraction, mid: str) -> str | None:
                 snapshot=review, approving_message_id=mid
             )
             s.status = "confirmed"
-            return "Resumo confirmado. Obrigado!"
+            return p.templates.confirmed
         if x.intent == "reject_summary" or x.answer == "no":
             s.status = "collecting"
-            s.pending_question = Prompt(
-                kind="correction", text="O que você gostaria de corrigir?"
-            )
+            s.pending_question = Prompt(kind="correction", text=p.templates.correction)
             return s.pending_question.text
     if needed:
         s.status = "collecting"
@@ -108,14 +106,16 @@ def decide(s: Conversation, x: Extraction, mid: str) -> str | None:
         s.pending_question = replies.collect(s, field)
     else:
         s.status = "awaiting_confirmation"
-        summary = replies.summary(public(s))
+        summary = replies.summary(public(s), s.policy_snapshot.templates)
         s.lead.pending_review = PendingReview(
             summary_text=summary,
             lead_revision=s.revision,
             policy_version=p.version,
             presenting_turn=s.last_turn_no,
         )
-        s.pending_question = Prompt(kind="review", text=summary + " Está tudo correto?")
+        s.pending_question = Prompt(
+            kind="review", text=p.templates.review.format(summary=summary)
+        )
     return s.pending_question.text
 
 
@@ -129,13 +129,13 @@ def escalate(s: Conversation, mid: str, reason: Reason) -> SalesRequest:
         message_id=mid,
         reason=reason,
         flagged_fields=missing(s),
-        partial_summary=replies.summary(public(s)),
+        partial_summary=replies.summary(public(s), s.policy_snapshot.templates),
         saved_questions=s.saved_questions,
     )
 
 
 def advance(
-    s: Conversation, x: Extraction, mid: str, revised: bool
+    s: Conversation, x: Extraction, mid: str, revised: bool, threshold_changed: bool
 ) -> tuple[str | None, SalesRequest | None]:
     p = s.policy_snapshot
     s.saved_questions.extend(SavedQuestion(message_id=mid, span=q) for q in x.questions)
@@ -144,31 +144,58 @@ def advance(
         return None, escalate(s, mid, "product_help" if choosing else "direct_request")
     if s.status == "below_minimum_paused" and not revised:
         return None, None
+    pending_offer = (
+        s.status == "sales_offer"
+        and not revised
+        and not threshold_changed
+        and eligibility(s) == "below"
+    )
+    if pending_offer and x.answer != "none":
+        if x.answer == "yes":
+            return None, escalate(s, mid, "below_minimum_accepted")
+        s.status = "below_minimum_paused"
+        s.pending_question = None
+        return None, None
     if clarification_failed(s, x):
         return None, escalate(s, mid, "clarification_limit")
+    if choosing and (x.changes or x.minimum):
+        s.interrupted_question = None
     if x.questions or (choosing and x.intent != "continue_intake"):
         if not choosing:
-            s.interrupted_question = s.pending_question
+            previous = s.pending_question
+            if (
+                previous
+                and previous.kind == "review"
+                and (x.intent == "reject_summary" or x.answer == "no")
+            ):
+                previous = Prompt(kind="correction", text=p.templates.correction)
+            if previous and previous.kind == "correction" and (x.changes or x.minimum):
+                previous = None
+            s.interrupted_question = previous
         s.lead.pending_review = None
         s.status = "product_choice"
-        s.pending_question = Prompt(kind="product_choice", text=replies.CHOICE)
-        return replies.CHOICE, None
+        s.pending_question = Prompt(
+            kind="product_choice", text=p.templates.product_choice
+        )
+        return p.templates.product_choice, None
     if choosing:
+        interrupted = s.interrupted_question
         s.interrupted_question = None
+        if interrupted and interrupted.kind == "correction":
+            s.status = "collecting"
+            s.pending_question = interrupted
+            return interrupted.text, None
         s.pending_question = None
     if eligibility(s) == "below":
         s.lead.pending_review = None
-        if s.status == "sales_offer" and not revised:
-            if x.answer == "yes":
-                return None, escalate(s, mid, "below_minimum_accepted")
-            if x.answer == "no":
-                s.status = "below_minimum_paused"
-                s.pending_question = None
+        if pending_offer:
             return None, None
         s.status = "sales_offer"
         s.pending_question = Prompt(
             kind="sales_offer",
-            text=OFFERS[p.below_minimum_action].format(minimum=p.minimum_quantity),
+            text=getattr(p.templates, OFFERS[p.below_minimum_action]).format(
+                minimum=p.minimum_quantity
+            ),
         )
         return s.pending_question.text, None
     return decide(s, x, mid), None
@@ -185,7 +212,7 @@ def process_message(
 ) -> Response:
     if not text.strip() or not message_id.strip():
         raise ValueError("blank message")
-    with store.lock(id, caller) as tx:
+    with operation(store, id, caller) as tx:
         if old := tx.replay(message_id):
             return old.response
         p = policy.model_copy(deep=True)
@@ -203,8 +230,8 @@ def process_message(
             except ValueError:
                 raise InvalidExtraction from None
             revised = bool(x.minimum or any(c.field == "quantity" for c in x.changes))
-            if s.policy_snapshot.minimum_quantity != p.minimum_quantity:
-                revised = True
+            threshold_changed = s.policy_snapshot.minimum_quantity != p.minimum_quantity
+            if threshold_changed:
                 q = s.lead.quantity
                 if q.threshold:
                     s.lead.quantity = Quantity(
@@ -215,7 +242,7 @@ def process_message(
                     )
             s.policy_snapshot = p
             apply_changes(s, x, message_id)
-            reply, request = advance(s, x, message_id, revised)
+            reply, request = advance(s, x, message_id, revised, threshold_changed)
         result = Response(
             conversation_id=id,
             lead=public(s),
@@ -257,7 +284,7 @@ def operator(
 ):
     if not isinstance(identity, Operator) or identity.conversation_id != id:
         raise Forbidden
-    with store.lock(id, Caller(owner_key=identity.owner_key)) as tx:
+    with operation(store, id, Caller(owner_key=identity.owner_key)) as tx:
         s = tx.state
         if not s:
             raise Forbidden

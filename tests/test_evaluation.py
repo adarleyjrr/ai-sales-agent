@@ -15,9 +15,14 @@ class Fixture(Script):
                 change(
                     k,
                     v,
-                    "estimate" if k in c["uncertain"] else None,
-                    "cinquenta" if v == 50 else None,
+                    "ambiguous"
+                    if v is None
+                    else "estimate"
+                    if k in c["uncertain"]
+                    else None,
+                    context.text if k == "quantity" else None,
                 )
+                | {"classification": c.get("classifications", {}).get(k)}
                 for k, v in c["expected"].items()
             )
         )
@@ -26,7 +31,11 @@ class Fixture(Script):
 
 def test_results():
     good = run(Fixture(), "test", "v1")
-    assert good["passed"] == 7 and good["baseline"] == "pending" and good["complete"]
+    assert (
+        good["passed"] == len(cases)
+        and good["baseline"] == "pending"
+        and good["complete"]
+    )
     assert all(c["input_tokens"] == "unavailable" for c in good["cases"])
     bad = Script()
     bad.raw = output(change("quantity", 30))
@@ -38,3 +47,28 @@ def test_results():
     failed = run(bad, "test", "v1")
     assert "private" not in json.dumps(failed) and not failed["complete"]
     assert run(Fixture(), "other", "v1", good)["baseline"] == "pending"
+
+
+def test_versions(monkeypatch):
+    from ai_sales_agent.adapters.gemini import Gemini
+
+    a = Gemini("private", "test")
+    b = Gemini("private", "test", attempts=2)
+    assert a.config_version != b.config_version
+    assert a.schema_version == b.schema_version
+    monkeypatch.setattr(
+        "ai_sales_agent.adapters.gemini.schema", lambda: {"type": "object"}
+    )
+    assert a.schema_version != Gemini("private", "test").schema_version
+    report = run(
+        Fixture(),
+        "test",
+        "v3",
+        schema_version=a.schema_version,
+        config_version=a.config_version,
+    )
+    assert (
+        report["schema_version"] == a.schema_version
+        and report["config_version"] == a.config_version
+    )
+    assert "private" not in json.dumps(report)

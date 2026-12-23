@@ -61,3 +61,35 @@ def test_correction_replaces_count(chat):
     r = chat.send(q(15), text="Não são 50, são 15")
     assert r.status == "sales_offer" and r.lead.quantity.exact_count == 15
     assert chat.state.lead.quantity.evidence == {"exact_count": ["2"]}
+
+
+def test_correct_with_minimum(chat):
+    chat.send(*facts, q(20))
+    for answer, text, status in [
+        (False, "menos de 20", "sales_offer"),
+        (True, "pelo menos 20", "awaiting_confirmation"),
+    ]:
+        r = chat.send(
+            text=text, minimum={"answer": answer, "threshold": 20, "evidence": text}
+        )
+        assert r.status == status and r.lead.quantity.exact_count is None
+        assert chat.state.lead.quantity.evidence == {"minimum_answer": [str(chat.n)]}
+        if not answer:
+            assert not chat.state.lead.pending_review
+            chat.send(q(19))
+            chat.send(answer="no")
+
+
+def test_estimate_preserves_minimum(chat):
+    chat.send(*facts)
+    chat.send(answer="yes")
+    for exact in (False, True):
+        chat.policy = QualificationPolicy(require_exact_quantity=exact)
+        r = chat.send(change("quantity", 30, "estimate"))
+        assert r.lead.quantity.threshold == 20 and r.lead.quantity.minimum_answer
+        assert chat.state.lead.quantity.evidence == {
+            "estimate": [str(chat.n)],
+            "minimum_answer": ["2"],
+        }
+        assert r.status == ("collecting" if exact else "awaiting_confirmation")
+    assert chat.send(q(19)).lead.quantity.threshold is None

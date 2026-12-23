@@ -47,6 +47,8 @@ class Records:
 
 
 class Memory:
+    operation_timeout = 20
+
     def __init__(self):
         self.data = {}
         self.guard = RLock()

@@ -59,3 +59,24 @@ def test_atomic(chat, existing, failure, monkeypatch):
     assert chat.store.data == before and len(chat.script.calls) == int(existing) + 1
     chat.store.fail = False
     assert chat.send(mid="retry").status == "collecting"
+
+
+def test_total_budget_expired_before_commit(chat, monkeypatch):
+    from ai_sales_agent import ports
+
+    from .fakes import Records
+
+    now = [0.0]
+    original = Records.save
+
+    def slow_save(self, *args):
+        original(self, *args)
+        now[0] += 21
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ports, "monotonic", lambda: now[0])
+        patch.setattr(Records, "save", slow_save)
+        with pytest.raises(Unavailable):
+            chat.send(mid="retry")
+    assert not chat.store.data
+    assert chat.send(mid="retry").status == "collecting"

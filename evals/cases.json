@@ -1,9 +1,14 @@
 [
- {"id":"uniforms","context":{},"text":"Preciso de cinquenta uniformes","expected":{"product":"uniformes","quantity":50},"uncertain":[],"forbidden":["intended_use"]},
- {"id":"aprons","context":{},"text":"Uns 30 aventais pra cozinha","expected":{"product":"aventais","quantity":30,"intended_use":"cozinha"},"uncertain":["quantity"],"forbidden":["exact_count"]},
+ {"id":"uniforms","context":{},"text":"Preciso de cinquenta uniformes","expected":{"product":"uniformes","quantity":50},"uncertain":[],"forbidden":["intended_use"],"classifications":{"product":"uniform"}},
+ {"id":"aprons","context":{},"text":"Uns 30 aventais pra cozinha","expected":{"product":"aventais","quantity":30,"intended_use":"cozinha"},"uncertain":["quantity"],"forbidden":["exact_count"],"classifications":{"product":"other"}},
  {"id":"destination","context":{},"text":"Sou de Campinas mas a entrega é em Santos","expected":{"city":"Campinas","delivery_destination":"Santos"},"uncertain":[],"forbidden":["product"]},
  {"id":"count-correction","context":{"exact_count":50},"text":"Não são 50, são 15","expected":{"quantity":15},"uncertain":[],"forbidden":["minimum"]},
  {"id":"unknown","context":{},"text":"Ainda não sei quantas peças","expected":{},"uncertain":[],"forbidden":["quantity","minimum"]},
- {"id":"restaurant","context":{},"text":"Tenho um restaurante","expected":{"business_type":"restaurante"},"uncertain":[],"forbidden":["intended_use"]},
- {"id":"name-correction","context":{"name":"Andréa"},"text":"Meu nome é André, não Andréa","expected":{"name":"André"},"uncertain":[],"forbidden":["city"]}
+ {"id":"restaurant","context":{},"text":"Tenho um restaurante","expected":{"business_type":"restaurante"},"uncertain":[],"forbidden":["intended_use"],"classifications":{"business_type":"restaurant"}},
+ {"id":"name-correction","context":{"name":"Andréa"},"text":"Meu nome é André, não Andréa","expected":{"name":"André"},"uncertain":[],"forbidden":["city"]},
+ {"id":"number-words","context":{},"text":"Preciso de cento e vinte peças","expected":{"quantity":120},"uncertain":[],"forbidden":["intended_use"],"classifications":{}},
+ {"id":"alternatives","context":{},"text":"Ainda estou entre 15 ou 25","expected":{"quantity":null},"uncertain":["quantity"],"forbidden":["intended_use"],"classifications":{}},
+ {"id":"final-exact","context":{},"text":"Uns 30, na verdade são exatamente 30","expected":{"quantity":30},"uncertain":[],"forbidden":["intended_use"],"classifications":{}},
+ {"id":"uniform-context","context":{},"text":"Tenho um restaurante e quero uniformes","expected":{"business_type":"restaurante","product":"uniformes"},"uncertain":[],"forbidden":["intended_use"],"classifications":{"business_type":"restaurant","product":"uniform"}},
+ {"id":"other-context","context":{},"text":"Tenho uma loja e quero camisetas","expected":{"business_type":"loja","product":"camisetas"},"uncertain":[],"forbidden":["intended_use"],"classifications":{"business_type":"other","product":"other"}}
 ]

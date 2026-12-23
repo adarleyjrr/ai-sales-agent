@@ -60,9 +60,32 @@ def test_correction_and_alternatives():
         )
 
 
+def test_model_interprets_number_words_and_final_corrections():
+    for text, value, span in [
+        ("cento e vinte", 120, "cento e vinte"),
+        ("Uns 15, corrigindo, exatamente 15", 15, "15"),
+    ]:
+        assert (
+            validate_result(Context(text=text), result(count(value, span=span)))
+            .changes[0]
+            .op
+            == "exact"
+        )
+
+
 @pytest.mark.parametrize(
-    "text", ["Uns 15 aventais", "Talvez sejam 15 ou 25", "cerca de 15"]
+    "bad",
+    [
+        count() | {"classification": "uniform"},
+        {
+            "field": "product",
+            "op": "set",
+            "value": "x",
+            "evidence": "x",
+            "classification": "restaurant",
+        },
+    ],
 )
-def test_no_false_precision(text):
+def test_classification_scope(bad):
     with pytest.raises(ValueError):
-        validate_result(Context(text=text), result(count()))
+        validate_result(Context(text="x 15"), result(bad))
