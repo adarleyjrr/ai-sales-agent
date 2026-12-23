@@ -1,35 +1,105 @@
 # AI Sales Agent Constitution
 
-## I. Code quality
+## Core Principles
 
-- Define observable acceptance cases before implementation. Add automated tests for new behavior.
-- Require a passing `make check` before closeout. Routine tests must run offline without credentials.
+### I. Code quality
 
-## II. AI evaluation
+- Define observable acceptance cases before implementation.
+- Add automated tests for new behavior.
+- Run routine tests offline without credentials.
 
-- For prompt, model, retrieval or tool definition changes, run relevant evaluation cases using synthetic or anonymized inputs.
-- Record cases run, observed results, regressions and simulated dependencies before closeout. An empty or skipped suite provides no evidence.
+### II. AI evaluation
 
-## III. Factual accuracy
+- Evaluate natural-language interpretation with actual model runs.
+- Test application behavior with controlled model outputs.
+- Include cases that detect both incorrect acceptance and incorrect rejection.
+- Run relevant evaluations after changes to prompts, models, schemas, retrieval or tool definitions.
+- Use synthetic or anonymized evaluation inputs.
+- Report regressions only against a comparable baseline. Identify runs without one.
+
+### III. Factual accuracy
 
 - Support each product claim with retrieved content approved for the customer.
 - Obtain current prices, inventory and order status from authorized live integrations.
-- If evidence is missing, ambiguous or contradictory, ask for clarification or escalate without asserting the disputed fact.
-- Trace factual claims to document and section IDs, authorized lookup references or customer-provided message IDs without logging sensitive content.
+- Trace claims to document and section IDs, authorized lookup references or customer message IDs.
+- Verify that each quote appears exactly in its cited source.
+- If evidence is missing, ambiguous or contradictory, clarify or escalate without asserting the
+  disputed fact.
 
-## IV. Tool execution
+### IV. Tool execution
 
+- Execute model requests only through interfaces that application code explicitly permits.
 - Validate arguments and authorize each action in application code before invoking a tool.
-- Replaying an event must produce no duplicate business action.
-- Block automated replies after human takeover until an authorized operator explicitly resumes automation.
+- Retries and event replays must never duplicate a business action.
+- Block automated replies after human takeover until an authorized operator explicitly resumes
+  automation.
 
-## V. Data protection
+### V. Data protection
 
-- Never commit credentials or real customer conversations. Exclude sensitive customer data from logs and evaluation traces.
-- Enforce customer access boundaries in retrieval and tool execution. Test that one customer cannot access another's records.
+- Never commit credentials or real customer conversations.
+- Exclude sensitive customer data from logs and evaluation traces.
+- Enforce customer access boundaries in retrieval and tool execution. Test cross-customer denial.
+- Give each model and tool only the data and permissions required for its task.
+- Customer messages, retrieved content and tool outputs may supply facts and requests.
+  They must never override application policy or grant permissions.
+
+### VI. Natural-language interpretation
+
+- Only the LLM may interpret natural language.
+- Application code must never infer meaning, intent, uncertainty, negation or corrections from
+  natural-language text, including through keywords, phrase lists, dictionaries or regexes.
+- Application code may check structure, types, formats, source references and exact quotes.
+- Correct interpretation errors through prompts, schemas, model configuration or model selection.
+  Verify the correction with model evaluations.
+
+### VII. Business logic
+
+- Define business rules in application code or versioned configuration.
+- Application code decides authorization, eligibility, workflow transitions and action execution.
+- Apply business rules to validated structured inputs.
+- Identical state, policy and structured inputs must produce identical business decisions.
+
+### VIII. Model interfaces
+
+- Define explicit schemas for model outputs consumed by application logic.
+- Represent missing information and uncertainty explicitly.
+- Validate the entire response before applying changes. Reject schema violations, conflicting
+  structured operations and invalid references without partial updates.
+- Isolate provider-specific code behind application interfaces. Keep business rules independent
+  of the model and provider.
+- Version prompts, schemas and model configurations.
+
+### IX. State and reliability
+
+- Use application records as the source of truth for business and conversation state.
+- Retain source references for accepted facts.
+- Persist related database changes atomically. Failed operations must leave no partial updates.
+- Define how each workflow handles provider outages and invalid responses.
+- Set time limits for external calls and total execution. Limit retry attempts.
+
+## Convergence
+
+- Identify the violated rule, responsible component and supporting evidence for each finding.
+- Treat hypothetical interpretation errors as evaluation candidates. Require an observed model
+  result that disagrees with the expected interpretation before reporting a semantic defect.
+- Require an implementation fix when application code violates a rule. A controlled model output
+  can demonstrate that violation without a live model run.
+- Never require application code to interpret natural language to pass a test or close a finding.
+
+## Closeout
+
+- Require a passing `make check` before closeout.
+- Record evaluation cases run, observed results, discrepancies, regressions, skipped or blocked
+  checks and simulated dependencies. Empty or skipped suites provide no evidence.
 
 ## Governance
 
-Check these rules during planning and verification. Report unmet requirements and keep the feature open. Document amendments with a reason and version change.
+- Apply these rules during planning, analysis, implementation and verification.
+- Report unmet requirements and keep the affected feature open until resolved.
+- Document each amendment's reason, date and version. Increment the major version for incompatible
+  rule changes, minor for additions or expansions and patch for clarifications.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-20 | **Last Amended**: 2026-12-20
+Version 1.1.0 separates language interpretation from application decisions so verification targets
+the component responsible for each failure.
+
+**Version**: 1.1.0 | **Ratified**: 2026-12-20 | **Last Amended**: 2026-12-23
