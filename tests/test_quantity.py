@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import pytest
 
 from ai_sales_agent.policy import QualificationPolicy
@@ -168,3 +170,44 @@ def test_conflicting_count_and_acknowledgment_are_atomic(chat):
             minimum={"threshold": 20, "answer": False, "evidence": "menos de 20"},
         )
     assert chat.records == before
+
+
+@pytest.mark.parametrize(
+    "count, known",
+    [
+        ([], {}),
+        ([q(35)], {"exact_count": 35}),
+        ([change("quantity", 35, "estimate")], {"estimate": 35}),
+    ],
+)
+def test_changed_minimum_hides_old_acknowledgment(chat, count, known):
+    chat.send(*facts)
+    original = chat.send(*count, answer="yes", mid="ack")
+    assert original.lead.quantity.threshold == 20
+    before = deepcopy(chat.records)
+    chat.policy = QualificationPolicy(minimum_quantity=30)
+    threshold = {"answer": True, "threshold": 20, "evidence": "pelo menos 20"}
+    with pytest.raises(InvalidExtraction):
+        chat.send(text="pelo menos 20", minimum=threshold, mid="retry")
+    assert chat.records == before
+
+    ctx = chat.script.calls[-1]
+    assert ctx.threshold == 30
+    assert ctx.facts == {f["field"]: f["value"] for f in facts} | known
+    assert ctx.prompt == before.state.pending_question
+    assert "20" in ctx.prompt.text
+    assert [e.assistant for e in ctx.recent] == [
+        m.text for m in before.messages if m.position == 1
+    ]
+
+    result = chat.send(
+        text="pelo menos 30",
+        minimum={"answer": True, "threshold": 30, "evidence": "pelo menos 30"},
+        mid="retry",
+    )
+    assert chat.script.calls[-1] == ctx.model_copy(update={"text": "pelo menos 30"})
+    assert result.status == "awaiting_confirmation"
+    assert result.lead.quantity.threshold == 30
+    calls = len(chat.script.calls)
+    assert chat.send(mid="retry") == result and chat.send(mid="ack") == original
+    assert len(chat.script.calls) == calls

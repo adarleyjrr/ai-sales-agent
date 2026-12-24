@@ -219,27 +219,35 @@ class Gemini:
 
     def extract(self, context: Context) -> Completion:
         deadline = self.clock() + budget(self.timeout)
-        for attempt in range(self.attempts):
-            remaining = int((deadline - self.clock()) * 1000)
-            if remaining < 1:
-                break
+
+        def remaining_ms() -> int:
+            left = int((deadline - self.clock()) * 1000)
+            if left < 1:
+                raise Unavailable
+            return left
+
+        contents = context.model_dump_json()
+
+        def generate():
+            # Runs in the worker, so time spent queued counts against the deadline.
+            options = types.HttpOptions(
+                retry_options=types.HttpRetryOptions(attempts=SDK_ATTEMPTS)
+            )
             config = types.GenerateContentConfig(
                 system_instruction=SYSTEM,
                 response_json_schema=self.output_schema,
                 **OPTIONS,
-                http_options=types.HttpOptions(
-                    timeout=remaining,
-                    retry_options=types.HttpRetryOptions(attempts=SDK_ATTEMPTS),
-                ),
+                http_options=options,
             )
-            future = _pool.submit(
-                self.client.models.generate_content,
-                model=self.model,
-                contents=context.model_dump_json(),
-                config=config,
+            config.http_options = options.model_copy(update={"timeout": remaining_ms()})
+            return self.client.models.generate_content(
+                model=self.model, contents=contents, config=config
             )
+
+        for attempt in range(self.attempts):
+            future = _pool.submit(generate)
             try:
-                r = future.result(timeout=max(0, deadline - self.clock()))
+                r = future.result(timeout=remaining_ms() / 1000)
             except Exception as error:  # noqa: BLE001 - isolate all SDK errors at the boundary
                 future.cancel()
                 transient = isinstance(
@@ -260,8 +268,6 @@ class Gemini:
                     break
                 self.sleep(delay)
                 continue
-            if self.clock() >= deadline:
-                break
             try:
                 # The SDK's .text accessor silently skips non-text parts.
                 response = GeminiResponse.model_validate(
@@ -273,9 +279,11 @@ class Gemini:
                     input_tokens=usage.prompt_token_count if usage else None,
                     output_tokens=usage.candidates_token_count if usage else None,
                 )
-            except (ValueError, TypeError, AttributeError):
-                raise InvalidExtraction from None
-            if self.clock() >= deadline:
-                break
+            except (ValueError, TypeError, AttributeError, InvalidExtraction):
+                completion = None
+            # An expired deadline takes precedence over an invalid response.
+            remaining_ms()
+            if completion is None:
+                raise InvalidExtraction
             return completion
         raise Unavailable

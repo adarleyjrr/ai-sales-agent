@@ -168,3 +168,45 @@ def test_ambiguous_city_answer_with_question_reaches_limit(chat):
     ]
     (saved,) = request.saved_questions
     assert (saved.message_id, saved.span) == ("limit", question)
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_unresolving_answer_with_question_reaches_limit(chat, answer):
+    city = change("city", None, "ambiguous", "Campinas ou Santos")
+    prompt = chat.send(facts[0], facts[2], facts[3], change("quantity", 25), city)
+    assert chat.send().reply == prompt.reply
+    assert chat.state.failed_attempts == {"city": 1}
+
+    question = "Tem azul?"
+    result = chat.send(answer=answer, questions=[question], mid="limit")
+    assert result.status == "sales_requested" and result.reply is None
+    assert chat.state.failed_attempts == {"city": 2}
+    assert chat.state.pending_question is None
+    calls = len(chat.script.calls)
+    assert chat.send(mid="limit") == result and len(chat.script.calls) == calls
+    (request,) = chat.records.requests
+    assert request.reason == "clarification_limit"
+    assert request.flagged_fields == ["city"]
+    (saved,) = request.saved_questions
+    assert (saved.message_id, saved.span) == ("limit", question)
+
+
+@pytest.mark.parametrize(
+    "changes, answer, attempts",
+    [
+        ([], "none", {"city": 1}),
+        ([change("city", "Santos")], "yes", {}),
+        ([change("city", None, "clear", "retire cidade")], "no", {}),
+    ],
+)
+def test_question_without_failed_clarification_offers_choice(
+    chat, changes, answer, attempts
+):
+    chat.send(*facts, change("quantity", 25))
+    chat.send(change("city", None, "ambiguous", "Campinas ou Santos"))
+    chat.send()
+    assert chat.state.failed_attempts == {"city": 1}
+    result = chat.send(*changes, answer=answer, questions=["Tem azul?"])
+    assert result.status == "product_choice"
+    assert chat.state.failed_attempts == attempts
+    assert not chat.records.requests

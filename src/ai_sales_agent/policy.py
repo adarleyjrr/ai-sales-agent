@@ -220,6 +220,7 @@ def clarification_failed(s: "Conversation", x: "Extraction") -> bool:
         and prompt.field in pending
         and (
             not x.questions
+            or x.answer != "none"
             or any(c.field == prompt.field and c.op == "ambiguous" for c in x.changes)
         )
     ):

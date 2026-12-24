@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import Future
 from copy import deepcopy
 from unittest.mock import Mock
 
@@ -7,6 +8,7 @@ import pytest
 from google.genai import types
 
 from ai_sales_agent import ports
+from ai_sales_agent.adapters import gemini
 from ai_sales_agent.adapters.gemini import Gemini
 from ai_sales_agent.intake import process_message
 from ai_sales_agent.models import Context
@@ -217,38 +219,56 @@ def assert_invalid_then_retry(chat, invalid, valid=None):
     assert_approval_retry(chat, Gemini(sdk, "test"), InvalidExtraction)
 
 
-def assert_approval_retry(chat, provider, error):
+def send_approval(chat, provider):
+    return process_message(
+        chat.store,
+        provider,
+        chat.policy,
+        chat.caller,
+        chat.id,
+        "retry",
+        "sim",
+    )
+
+
+def assert_approval_retry(chat, provider, error, calls=None):
     chat.send(*facts, change("quantity", 20))
     assert chat.state.lead.pending_review is not None
     before = deepcopy(chat.records)
-
-    def send():
-        return process_message(
-            chat.store,
-            provider,
-            chat.policy,
-            chat.caller,
-            chat.id,
-            "retry",
-            "sim",
-        )
-
     with pytest.raises(error):
-        send()
+        send_approval(chat, provider)
+    if calls:
+        calls.assert_not_called()
     assert chat.records == before
-    assert send().status == "confirmed"
+    assert send_approval(chat, provider).status == "confirmed"
     assert chat.state.lead.confirmed_review.snapshot == before.state.lead.pending_review
 
 
-def test_conversion_exceeds_extraction_deadline(chat, monkeypatch):
+@pytest.fixture
+def clock(chat, monkeypatch):
     clock = Mock(return_value=0.0)
     monkeypatch.setattr(ports, "monotonic", clock)
     chat.store.operation_timeout = 20
+    return clock
+
+
+@pytest.mark.parametrize(
+    "payload, finish, error",
+    [
+        (APPROVAL, 10.1, Unavailable),
+        ("{", 10.1, Unavailable),
+        ("{", 9.95, InvalidExtraction),
+        (APPROVAL, 9.95, None),
+    ],
+)
+def test_response_validation_uses_extraction_deadline(
+    chat, clock, payload, finish, error
+):
     approval = response(APPROVAL)
 
     def convert(**kwargs):
-        clock.return_value = 10.1
-        return approval.model_dump(**kwargs)
+        clock.return_value = finish
+        return response(payload).model_dump(**kwargs)
 
     def generate(**kwargs):
         if clock() == 0:
@@ -259,8 +279,57 @@ def test_conversion_exceeds_extraction_deadline(chat, monkeypatch):
     sdk = Mock()
     sdk.models.generate_content.side_effect = generate
     provider = Gemini(sdk, "test", timeout=10, clock=clock)
-    assert_approval_retry(chat, provider, Unavailable)
-    assert sdk.models.generate_content.call_count == 2
+    if error:
+        assert_approval_retry(chat, provider, error)
+        assert sdk.models.generate_content.call_count == 2
+    else:
+        chat.send(*facts, change("quantity", 20))
+        assert send_approval(chat, provider).status == "confirmed"
+        sdk.models.generate_content.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["preparation", "queueing"])
+@pytest.mark.parametrize("elapsed", [6, 10, 10.1])
+def test_work_before_call_uses_extraction_deadline(
+    chat, clock, monkeypatch, stage, elapsed
+):
+    delays = [elapsed]
+
+    def delay(at):
+        if at == stage and delays:
+            clock.return_value += delays.pop()
+
+    serialize = Context.model_dump_json
+
+    def prepare(self, **kwargs):
+        delay("preparation")
+        return serialize(self, **kwargs)
+
+    def submit(call, *args, **kwargs):
+        delay("queueing")
+        future = Future()
+        try:
+            future.set_result(call(*args, **kwargs))
+        except Exception as error:  # noqa: BLE001 - executors store any worker error
+            future.set_exception(error)
+        return future
+
+    monkeypatch.setattr(Context, "model_dump_json", prepare)
+    monkeypatch.setattr(gemini, "_pool", Mock(submit=submit))
+    sdk = Mock()
+    call = sdk.models.generate_content
+    call.return_value = response(APPROVAL)
+    provider = Gemini(sdk, "test", timeout=10, attempts=2, clock=clock, sleep=Mock())
+    if elapsed < 10:
+        chat.send(*facts, change("quantity", 20))
+        assert send_approval(chat, provider).status == "confirmed"
+        timeout = 4_000
+    else:
+        # Only the same-ID retry, with a fresh budget, reaches the SDK.
+        assert_approval_retry(chat, provider, Unavailable, calls=call)
+        timeout = 10_000
+    call.assert_called_once()
+    assert call.call_args.kwargs["config"].http_options.timeout == timeout
 
 
 def test_explicit_nulls_are_valid():

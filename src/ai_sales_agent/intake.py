@@ -65,6 +65,10 @@ def context(
             recent[-1].assistant = m.text
     values = public(s).model_dump(exclude_none=True)
     values.update(values.pop("quantity"))
+    if values.get("threshold") != p.minimum_quantity:
+        # An answer to a superseded minimum is not a current fact.
+        values.pop("minimum_answer", None)
+        values.pop("threshold", None)
     return Context(
         text=text,
         facts=values,

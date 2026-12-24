@@ -98,3 +98,23 @@ Runs 1–4 were incomplete. The evaluator flagged unavailable cases as regressio
 | 3 | 20 s, 6 attempts | 12/12 | None | 42,219 | 9,156 | 1,057 |
 
 Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as regressions against the previous complete baseline. Usage excludes those cases. Run 3 matched all expected facts and uncertainty with no unsupported assumptions or regressions. Two cases took longer than the 10-second runtime default. The configuration prefixes were `091ddaac3f77` for runs 1 and 3 and `b86e326aa1c1` for run 2.
+
+## Phase 11 implementation checks, 2026-12-24
+
+- T086 (SC-005) applied one absolute deadline to serialization, queueing, attempts, backoff and response validation. With a simulated clock, 10-second extraction limit and 20-second operation limit, 6 seconds of preparation or queueing left a 4-second SDK timeout. At 10 and 10.1 seconds the SDK was never called. Approval and malformed JSON received at 9.9 seconds both returned unavailable when conversion finished at 10.1. At 9.95 the approval succeeded and the malformed JSON was invalid. Each failure preserved the pending review and all other records, and a same-ID retry confirmed it.
+- T087 (SC-004) counted a yes or no accompanied by a product question once while the prompted city stayed disputed. On the second failure one silent request saved the question and flagged the city. Replay added nothing. A question alone left the count unchanged. Resolution and withdrawal cleared it.
+- T088 (SC-003, SC-005) raised the minimum from 20 to 30 after acknowledgment. The first extraction omitted the old answer and threshold but kept the visible prompt, history and any exact count or estimate. Invalid output left records unchanged, a same-ID retry used 30 and replays returned the original results without extraction.
+- The new tests failed before the fixes in the expected places. Python 3.12.4 then passed `make setup`, `make format` and `make check` with 193 offline tests. Extraction and storage were simulated.
+- The PostgreSQL integration suite first ran against `intake_test` on the home server with four passes and one failure. `test_serialized` found a resolved request still marked `open` in its serialized state because `supabase/migrations/20261223000100_request_resolution.sql` had never been applied to the server. Phases 7–10 tested it only on temporary local PostgreSQL. With approval, it was applied to `intake_test`, repairing seven inconsistent synthetic requests, and all five tests then passed under the application role with scripted extraction. It was then applied to the development database with Supabase CLI 3.2.0. That database held no requests and its six conversations remained. The migration history, trigger and validated constraint were confirmed. The live HTTP restart smoke test was not repeated.
+
+### Live Gemini evaluation (SC-006)
+
+`make eval` used the 12 synthetic cases with Gemini 3.1 Flash Lite, prompt `intake-7`, schema prefix `ec0f4ce26460` and configuration prefix `091ddaac3f77`. Evaluation allowed 20 seconds and six attempts per case. Runtime defaults remain one attempt and 10 seconds.
+
+| Run | Passed | Unavailable | Total ms | Reported input tokens | Reported output tokens |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 1 | 11/12 | restaurant | 27,583 | 8,398 | 929 |
+| 2 | 11/12 | number-words | 33,837 | 8,394 | 979 |
+| 3 | 12/12 | None | 14,442 | 9,156 | 1,113 |
+
+Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as regressions against the previous complete baseline. Usage excludes those cases. All returned extractions matched expectations. Run 3 had zero discrepancies, unsupported assumptions or regressions. The cases do not exercise a changed minimum, so T088 has controlled evidence only.
