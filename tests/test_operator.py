@@ -9,6 +9,34 @@ from ai_sales_agent.ports import Forbidden, InvalidExtraction
 from .fakes import change, facts
 
 
+@pytest.mark.parametrize("direct", [False, True])
+def test_resume_preserves_declined_offer(chat, direct):
+    chat.send(*facts, change("quantity", 19))
+    assert chat.send(answer="no").status == "below_minimum_paused"
+    op = Operator(reference="staff", owner_key="owner", conversation_id=chat.id)
+    operator(chat.store, op, chat.id, "take", "takeover")
+    assert chat.state.automation_mode == "human"
+    operator(chat.store, op, chat.id, "resume", "resume")
+    assert chat.state.automation_mode == "auto"
+    assert chat.state.status == "below_minimum_paused"
+    assert chat.send().reply is None
+    question = "Tem azul?"
+    paused = chat.send(questions=[question], mid="question")
+    assert paused.status == "below_minimum_paused" and paused.reply is None
+    (saved,) = chat.state.saved_questions
+    assert (saved.message_id, saved.span) == ("question", question)
+    assert not chat.records.requests
+    if direct:
+        result = chat.send(intent="request_person")
+        assert result.status == "sales_requested" and result.reply is None
+        (request,) = chat.records.requests
+        assert request.reason == "direct_request" and request.saved_questions == [saved]
+    else:
+        result = chat.send(change("quantity", 20))
+        assert result.status == "awaiting_confirmation" and "20 peças" in result.reply
+        assert not chat.records.requests
+
+
 def test_control(chat):
     chat.send()
     op = Operator(reference="staff", owner_key="owner", conversation_id=chat.id)

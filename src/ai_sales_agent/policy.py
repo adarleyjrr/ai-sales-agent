@@ -218,7 +218,10 @@ def clarification_failed(s: "Conversation", x: "Extraction") -> bool:
         and prompt.kind == "clarify"
         and prompt.field
         and prompt.field in pending
-        and not x.questions
+        and (
+            not x.questions
+            or any(c.field == prompt.field and c.op == "ambiguous" for c in x.changes)
+        )
     ):
         key = prompt.field
         s.failed_attempts[key] = s.failed_attempts.get(key, 0) + 1
@@ -228,12 +231,13 @@ def clarification_failed(s: "Conversation", x: "Extraction") -> bool:
     )
 
 
-def should_ask_use(s: "Conversation") -> bool:
+def should_ask_use(s: "Conversation", x: "Extraction") -> bool:
     lead = s.lead
     return bool(
         not s.asked_use
         and not lead.intended_use
         and not s.unresolved_fields
+        and any(c.field in ("business_type", "product") for c in x.changes)
         and lead.business_type
         and lead.business_type.classification == "restaurant"
         and lead.product

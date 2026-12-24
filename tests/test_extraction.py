@@ -48,6 +48,14 @@ def test_invalid(raw):
         validate_result(Context(text="restaurante 15 pelo menos 20"), raw)
 
 
+@pytest.mark.parametrize("value", ["strasse@example.org", "Straße@example.org"])
+def test_text_value_must_match_verbatim(value):
+    email = "straße@example.org"
+    raw = result({"field": "email", "op": "set", "value": value, "evidence": email})
+    with pytest.raises(ValueError, match="fact"):
+        validate_result(Context(text=email), raw)
+
+
 def test_correction_and_alternatives():
     for text, change in [
         ("Não são 50, são 15", count()),

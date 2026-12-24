@@ -15,6 +15,7 @@ from ai_sales_agent.ports import InvalidExtraction, Unavailable
 from .fakes import change, facts, output
 
 VALID = json.dumps(output(minimum=None))
+APPROVAL = json.dumps(output(answer="yes", minimum=None))
 
 
 def candidate(text=VALID, reason=types.FinishReason.STOP, extra_parts=()):
@@ -187,36 +188,79 @@ def test_invalid_payload_rollback(chat, payload):
 
 def test_approval_with_function_call_rolls_back(chat):
     mixed = response(
-        json.dumps(output(answer="yes", minimum=None)),
+        APPROVAL,
         extra_parts=[types.Part.from_function_call(name="approve", args={})],
     )
     assert_invalid_then_retry(chat, mixed)
 
 
-def assert_invalid_then_retry(chat, invalid):
-    chat.send(*facts, change("quantity", 20))
-    before = deepcopy(chat.records)
+@pytest.mark.parametrize("location", ["candidate", "prompt_feedback"])
+def test_blocked_rating_rejects_approval(chat, location):
+    def rated_response(blocked):
+        result = candidate(APPROVAL)
+        feedback = types.GenerateContentResponsePromptFeedback()
+        target = result if location == "candidate" else feedback
+        target.safety_ratings = [
+            types.SafetyRating(blocked=False),
+            types.SafetyRating(blocked=blocked),
+        ]
+        return types.GenerateContentResponse(
+            candidates=[result], prompt_feedback=feedback
+        )
+
+    assert_invalid_then_retry(chat, rated_response(True), rated_response(False))
+
+
+def assert_invalid_then_retry(chat, invalid, valid=None):
     sdk = Mock()
-    sdk.models.generate_content.side_effect = [
-        invalid,
-        response(json.dumps(output(answer="yes", minimum=None))),
-    ]
+    sdk.models.generate_content.side_effect = [invalid, valid or response(APPROVAL)]
+    assert_approval_retry(chat, Gemini(sdk, "test"), InvalidExtraction)
+
+
+def assert_approval_retry(chat, provider, error):
+    chat.send(*facts, change("quantity", 20))
+    assert chat.state.lead.pending_review is not None
+    before = deepcopy(chat.records)
 
     def send():
         return process_message(
             chat.store,
-            Gemini(sdk, "test"),
+            provider,
             chat.policy,
             chat.caller,
             chat.id,
             "retry",
-            "Ana",
+            "sim",
         )
 
-    with pytest.raises(InvalidExtraction):
+    with pytest.raises(error):
         send()
     assert chat.records == before
     assert send().status == "confirmed"
+    assert chat.state.lead.confirmed_review.snapshot == before.state.lead.pending_review
+
+
+def test_conversion_exceeds_extraction_deadline(chat, monkeypatch):
+    clock = Mock(return_value=0.0)
+    monkeypatch.setattr(ports, "monotonic", clock)
+    chat.store.operation_timeout = 20
+    approval = response(APPROVAL)
+
+    def convert(**kwargs):
+        clock.return_value = 10.1
+        return approval.model_dump(**kwargs)
+
+    def generate(**kwargs):
+        if clock() == 0:
+            clock.return_value = 9.9
+            return Mock(model_dump=convert)
+        return approval
+
+    sdk = Mock()
+    sdk.models.generate_content.side_effect = generate
+    provider = Gemini(sdk, "test", timeout=10, clock=clock)
+    assert_approval_retry(chat, provider, Unavailable)
+    assert sdk.models.generate_content.call_count == 2
 
 
 def test_explicit_nulls_are_valid():

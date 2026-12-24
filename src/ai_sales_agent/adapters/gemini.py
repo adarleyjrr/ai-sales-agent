@@ -112,6 +112,7 @@ class TextContent(BaseModel):
 class FinishedCandidate(BaseModel):
     finish_reason: Literal["STOP"]
     content: TextContent
+    safety_ratings: list[types.SafetyRating] = Field(default_factory=list)
 
 
 class GeminiResponse(BaseModel):
@@ -126,6 +127,9 @@ class GeminiResponse(BaseModel):
     def check_feedback(self):
         if self.prompt_feedback and self.prompt_feedback.block_reason:
             raise ValueError("blocked prompt")
+        for source in (self.candidates[0], self.prompt_feedback):
+            if source and any(rating.blocked for rating in source.safety_ratings or ()):
+                raise ValueError("blocked safety rating")
         return self
 
     @property
@@ -264,11 +268,14 @@ class Gemini:
                     r.model_dump(exclude_none=True, exclude={"sdk_http_response"})
                 )
                 usage = response.usage_metadata
-                return Completion(
+                completion = Completion(
                     raw=parse_response(response.text),
                     input_tokens=usage.prompt_token_count if usage else None,
                     output_tokens=usage.candidates_token_count if usage else None,
                 )
             except (ValueError, TypeError, AttributeError):
                 raise InvalidExtraction from None
+            if self.clock() >= deadline:
+                break
+            return completion
         raise Unavailable

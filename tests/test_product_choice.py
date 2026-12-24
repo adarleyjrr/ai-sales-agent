@@ -39,7 +39,8 @@ def test_pause(chat):
 
 def test_interrupt(chat):
     a = chat.send(change("city", None, "ambiguous", "A ou B"))
-    chat.send(questions=[question])
+    assert chat.send(questions=[question]).reply == choice
+    assert not chat.state.failed_attempts
     assert chat.state.interrupted_question.kind == "clarify"
     assert (
         chat.send(intent="continue_intake").reply == a.reply

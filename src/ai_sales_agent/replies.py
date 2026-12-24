@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 
 from .models import Conversation, Prompt, PublicLead
-from .policy import FieldName, Templates, should_ask_use
+from .policy import FieldName, Templates
 
 
 def collect(s: Conversation, field: FieldName) -> Prompt:
@@ -28,13 +28,6 @@ def collect(s: Conversation, field: FieldName) -> Prompt:
             field=field,
             threshold=n,
             text=t.minimum.format(minimum=n),
-        )
-    if should_ask_use(s):
-        s.asked_use = True
-        return Prompt(
-            kind="collect",
-            field="intended_use",
-            text=t.use,
         )
     return Prompt(
         kind="collect",

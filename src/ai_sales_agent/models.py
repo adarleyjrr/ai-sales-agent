@@ -236,11 +236,7 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
                 and (c.value >= ctx.threshold) != answer
             ):
                 raise ValueError("conflict")
-        elif (
-            c.op != "set"
-            or not isinstance(c.value, str)
-            or c.value.casefold() not in c.evidence.casefold()
-        ):
+        elif c.op != "set" or not isinstance(c.value, str) or c.value not in c.evidence:
             raise ValueError("fact")
     return x
 

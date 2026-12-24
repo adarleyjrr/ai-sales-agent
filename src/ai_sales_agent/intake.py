@@ -32,6 +32,7 @@ from .policy import (
     disputes,
     eligibility,
     missing,
+    should_ask_use,
 )
 from .ports import Caller, Extractor, Forbidden, InvalidExtraction, Store, operation
 
@@ -108,7 +109,14 @@ def decide(s: Conversation, x: Extraction, mid: str) -> str | None:
         s.status = "collecting"
         ambiguous = disputes(s)
         field = "quantity" if "quantity" in ambiguous else (ambiguous or needed)[0]
-        s.pending_question = replies.collect(s, field)
+        # Keep a withdrawn requirement in focus when returning from review.
+        if field != "quantity" and not review and should_ask_use(s, x):
+            s.asked_use = True
+            s.pending_question = Prompt(
+                kind="collect", field="intended_use", text=p.templates.use
+            )
+        else:
+            s.pending_question = replies.collect(s, field)
     else:
         s.status = "awaiting_confirmation"
         summary = replies.summary(public(s), p.templates, s.unresolved_fields)
@@ -309,7 +317,7 @@ def operator(
         elif s.automation_mode == "human":
             tx.resolve()
             s.automation_mode = "auto"
-            if s.status != "confirmed":
+            if s.status not in ("confirmed", "below_minimum_paused"):
                 s.status = "collecting"
                 s.pending_question = s.interrupted_question = None
                 s.lead.pending_review = None

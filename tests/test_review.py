@@ -13,11 +13,13 @@ def test_andre(chat):
         change("quantity", 50),
         text="Oi, sou o André, tenho um restaurante em Campinas e preciso de 50 uniformes",
     )
-    assert (
-        a.lead.intended_use is None
-        and "cozinha" in a.reply
-        and a.missing_fields == ["phone"]
-    )
+    assert a.lead.name == "André"
+    assert a.lead.business_type == "restaurante"
+    assert a.lead.city == "Campinas"
+    assert a.lead.product == "uniformes"
+    assert a.lead.quantity.exact_count == 50
+    assert a.lead.intended_use is None and a.missing_fields == ["phone"]
+    assert a.reply == chat.policy.templates.use
     b = chat.send(
         change("intended_use", "cozinha"),
         change("quantity", 60),
@@ -49,6 +51,35 @@ def test_andre(chat):
     )
     assert len(chat.script.calls) == 7 and len(chat.script.calls[-1].recent) == 4
     assert "owner" not in chat.script.calls[-1].model_dump_json()
+
+
+def test_withdrawn_phone_precedes_optional_use(chat):
+    initial = chat.send(
+        *facts[:2],
+        facts[2] | {"classification": "uniform"},
+        facts[3],
+        change("business_type", "restaurante") | {"classification": "restaurant"},
+        change("quantity", 50),
+    )
+    assert (
+        initial.status == "awaiting_confirmation" and initial.lead.intended_use is None
+    )
+    assert not chat.state.asked_use
+    withdrawn = chat.send(change("phone", None, "clear", "retire meu telefone"))
+    assert withdrawn.lead == initial.lead.model_copy(update={"phone": None})
+    assert withdrawn.missing_fields == ["phone"]
+    assert withdrawn.reply == chat.policy.templates.collect.format(field="telefone")
+    assert chat.state.pending_question.field == "phone"
+    after_withdrawal = chat.state.lead
+    assert after_withdrawal.pending_review is None
+    stale = chat.send(answer="yes")
+    assert stale.status == "collecting" and stale.reply == withdrawn.reply
+    restored = chat.send(facts[3])
+    assert restored.status == "awaiting_confirmation" and restored.lead == initial.lead
+    fresh = chat.state.lead.pending_review
+    assert fresh.presenting_turn == 4
+    assert chat.send(answer="yes").status == "confirmed"
+    assert chat.state.lead.confirmed_review.snapshot == fresh
 
 
 def test_rejection(chat):

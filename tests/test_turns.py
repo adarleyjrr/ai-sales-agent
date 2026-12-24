@@ -6,28 +6,87 @@ import pytest
 from ai_sales_agent import ports
 from ai_sales_agent.adapters.gemini import Gemini
 from ai_sales_agent.intake import process_message
+from ai_sales_agent.models import PublicLead, PublicQuantity
 from ai_sales_agent.ports import Caller, Forbidden, InvalidExtraction, Unavailable
 
 from .fakes import Chat, Records, change, facts
 
 
-def test_restart(chat):
-    b = Chat()
-    b.store = chat.store
-    b.caller = Caller(owner_key="other")
-    first = chat.send(change("name", "Ana"))
-    assert b.send(change("name", "Bia")).lead.name == "Bia"
-    chat.send(change("name", "Cris"))
+def restarted(chat):
     restart = Chat()
     restart.store = chat.store
     restart.id = chat.id
-    assert restart.send(text="changed", mid="1") == first and not restart.script.calls
-    assert restart.send(text="Cris", mid="3").lead.name == "Cris"
-    assert [m.text for m in restart.records.messages[::2]] == ["Ana", "Cris", "Cris"]
-    assert "Bia" not in restart.script.calls[0].model_dump_json()
-    restart.caller = b.caller
+    restart.caller = chat.caller
+    return restart
+
+
+def test_restart(chat):
+    other = Chat()
+    other.store = chat.store
+    other.caller = Caller(owner_key="other")
+    a1 = chat.send(change("name", "Ana"))
+    b1 = other.send(change("name", "Bia"))
+    a2 = chat.send(change("name", "Cris"))
+    b2 = other.send(change("phone", "00456"))
+    assert len(chat.script.calls) == len(other.script.calls) == 2
+    assert chat.state.pending_question.field == "phone"
+    pending = other.state.pending_question
+    assert pending is not None and pending.field == "city"
+    before = deepcopy(chat.store.data)
+    a, b = restarted(chat), restarted(other)
+    assert a.send(text="changed", mid="1") == a1
+    assert b.send(text="changed", mid="1") == b1
+    assert not a.script.calls and not b.script.calls
+    assert chat.store.data == before
+
+    a3 = a.send(text="Cris", mid="3")
+    b3 = b.send(change("city", "Santos"), mid="3")
+    assert a3.lead == PublicLead(name="Cris", quantity=PublicQuantity())
+    assert b3.lead == PublicLead(
+        name="Bia", phone="00456", city="Santos", quantity=PublicQuantity()
+    )
+    for session, field, exchanges in [
+        (a, "phone", [("Ana", a1), ("Cris", a2), ("Cris", a3)]),
+        (b, "product", [("Bia", b1), ("00456", b2), ("Santos", b3)]),
+    ]:
+        (ctx,) = session.script.calls
+        assert ctx.prompt == before[session.id].state.pending_question
+        assert ctx.facts == exchanges[1][1].lead.model_dump(
+            exclude_none=True, exclude={"quantity"}
+        )
+        assert [(e.customer, e.assistant) for e in ctx.recent] == [
+            (text, result.reply) for text, result in exchanges[:2]
+        ]
+        assert session.state.pending_question.field == field
+        assert session.state.pending_question.text == exchanges[-1][1].reply
+        assert [
+            (m.conversation_id, m.turn_no, m.position, m.text)
+            for m in session.records.messages
+        ] == [
+            (session.id, turn, position, message)
+            for turn, (text, result) in enumerate(exchanges, 1)
+            for position, message in enumerate((text, result.reply))
+        ]
+    a.caller = b.caller
     with pytest.raises(Forbidden):
-        restart.send(mid="1")
+        a.send(mid="1")
+    assert len(a.script.calls) == 1
+
+
+@pytest.mark.parametrize("value", ["strasse@example.org", "Straße@example.org"])
+def test_nonverbatim_fact_rolls_back_review(chat, value):
+    chat.send(*facts, change("quantity", 20))
+    assert chat.state.lead.pending_review is not None
+    before = deepcopy(chat.records)
+    email = "straße@example.org"
+    span = f"meu e-mail é {email}"
+    with pytest.raises(InvalidExtraction):
+        chat.send(change("email", value, span=span), mid="retry")
+    assert chat.records == before
+    fresh = chat.send(change("email", email, span=span), mid="retry")
+    assert fresh.status == "awaiting_confirmation" and fresh.lead.email == email
+    assert chat.state.lead.pending_review.presenting_turn == 2
+    assert email in chat.state.lead.pending_review.summary_text
 
 
 @pytest.mark.parametrize("existing", [False, True])

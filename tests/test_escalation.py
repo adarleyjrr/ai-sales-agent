@@ -148,3 +148,23 @@ def test_offer_suspends_city_clarification(chat):
     assert "cidade" in chat.send(change("quantity", 20)).reply
     assert chat.state.failed_attempts == {"city": 1}
     assert chat.send().status == "sales_requested"
+
+
+def test_ambiguous_city_answer_with_question_reaches_limit(chat):
+    city = change("city", None, "ambiguous", "Campinas ou Santos")
+    prompt = chat.send(facts[0], facts[2], facts[3], change("quantity", 25), city)
+    assert "cidade" in prompt.reply and chat.send(city).reply == prompt.reply
+    assert chat.state.failed_attempts == {"city": 1}
+
+    question = "Tem azul?"
+    result = chat.send(city, questions=[question], mid="limit")
+    assert result.status == "sales_requested" and result.reply is None
+    assert chat.state.failed_attempts == {"city": 2}
+    assert chat.state.pending_question is None
+    assert chat.send(mid="limit") == result
+    (request,) = chat.records.requests
+    assert request.reason == "clarification_limit" and request.flagged_fields == [
+        "city"
+    ]
+    (saved,) = request.saved_questions
+    assert (saved.message_id, saved.span) == ("limit", question)

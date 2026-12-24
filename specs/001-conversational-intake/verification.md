@@ -78,3 +78,23 @@ Confirm required fields, threshold, exactness, below-minimum action and clarific
 | 5 | 20 s | 12/12 | None | 30,344 | 9,156 | 1,019 |
 
 Runs 1–4 were incomplete. The evaluator flagged unavailable cases as regressions against the last complete baseline. Usage was unavailable for those cases. All returned extractions matched expectations. Run 5 completed with zero discrepancies, unsupported assumptions or regressions.
+
+## Phase 10 implementation checks, 2026-12-24
+
+- T077, T080 and T082 (SC-005) rejected approval when any candidate or prompt safety rating was blocked. Text changes had to match their cited spans verbatim, including case and Unicode spelling. With a simulated clock, an approval received at 9.9 seconds and converted at 10.1 exceeded the 10-second extraction limit inside a 20-second operation. Each failure preserved the pending review and all other records. Valid retries with the same IDs succeeded.
+- T078 and T083 (SC-001, SC-002) checked all five opening facts and the single uniform-use question. A complete order went straight to review. After phone withdrawal, even a stale approval kept the phone prompt active. Restoration required a fresh review and separate approval.
+- T079, T081 and T084 (SC-003, SC-004) verified a single silent escalation with a saved question on the second ambiguous city answer. A question alone suspended clarification. Correcting 20 to 19 revoked review. Acceptance created one request and replay created none. After a decline, operator takeover and resume preserved silence until a quantity revision or direct request for help.
+- T085 (SC-005, SC-007) checked two owners, independent prompts, complete ordered histories and extraction counts across a fake-store restart. A separate FastAPI TestClient check restarted the application process and temporary PostgreSQL 16.2 instance. Both earlier IDs replayed without extraction or record changes and each next turn used its own pending prompt.
+- Python 3.12.4 passed `make setup`, `make format` and `make check` with 176 offline tests. All five PostgreSQL integration tests passed under the application role. The integration and restart checks used scripted extraction and simulated callers. No shared database or deployment changes.
+
+### Live Gemini evaluation (SC-006)
+
+`make eval` used the 12 synthetic cases with Gemini 3.1 Flash Lite, prompt `intake-7` and schema prefix `ec0f4ce26460`. Runtime defaults remain one attempt and 10 seconds.
+
+| Run | Evaluation limit | Passed | Unavailable | Total ms | Reported input tokens | Reported output tokens |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| 1 | 20 s, 6 attempts | 10/12 | name-correction, other-context | 72,001 | 7,629 | 797 |
+| 2 | 60 s, 12 attempts | 11/12 | number-words | 104,668 | 8,394 | 957 |
+| 3 | 20 s, 6 attempts | 12/12 | None | 42,219 | 9,156 | 1,057 |
+
+Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as regressions against the previous complete baseline. Usage excludes those cases. Run 3 matched all expected facts and uncertainty with no unsupported assumptions or regressions. Two cases took longer than the 10-second runtime default. The configuration prefixes were `091ddaac3f77` for runs 1 and 3 and `b86e326aa1c1` for run 2.

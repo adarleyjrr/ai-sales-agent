@@ -34,6 +34,24 @@ def test_negative(chat):
     )
 
 
+def test_accept_after_correction_below_minimum(chat):
+    assert chat.send(*facts, change("quantity", 20)).status == "awaiting_confirmation"
+    assert chat.state.lead.pending_review is not None
+    offer = chat.send(change("quantity", 19))
+    assert offer.status == "sales_offer" and "20" in offer.reply
+    assert chat.state.lead.pending_review is None and not chat.records.requests
+    accepted = chat.send(answer="yes", mid="accept")
+    assert accepted.status == "sales_requested" and accepted.reply is None
+    assert chat.send(mid="accept") == accepted and len(chat.script.calls) == 3
+    assert chat.state.lead.confirmed_review is None
+    (request,) = chat.records.requests
+    assert request.reason == "below_minimum_accepted" and request.message_id == "accept"
+    assert (
+        "19 peças" in request.partial_summary
+        and "20 peças" not in request.partial_summary
+    )
+
+
 def test_decline(chat):
     chat.send(*facts, change("quantity", 20))
     assert "20" in chat.send(change("quantity", 19)).reply
