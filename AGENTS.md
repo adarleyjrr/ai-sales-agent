@@ -14,4 +14,6 @@ Read the constitution before planning. Resolve linked skills under .agents/skill
 
 Use Python 3.12. Run `make setup` initially and after dependency changes. Pin direct dependencies in requirements/runtime.txt or requirements/dev.txt. Run `make format` and `make check` after Python changes. Keep routine tests independent of network access and credentials.
 
+Run `make integration` after storage or migration changes. Use only `intake_test`, never another temporary database. Iterate on a new migration there, then apply it to the development database before closeout. Never edit a migration already applied to development or merged. Report any migration still pending on either database. See [database setup](docs/homeserver.md).
+
 For AI changes, run relevant cases with `make eval` separately. Report checks skipped or blocked, regressions and whether integrations were simulated. Never count an empty suite as passing evidence.

@@ -32,4 +32,12 @@ Require only 5432/tcp published to 127.0.0.1:54522. Stop the project if any bind
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:55432:127.0.0.1:54522 "$HOST"
 ```
 
+`make integration` opens this tunnel itself using INTAKE_SSH_HOST from private .env, or reuses one already open.
+
+`supabase migration up` updates only the development database. Apply each new migration to `intake_test` first, from the checkout, with
+
+```sh
+ssh "$HOST" 'docker exec -i supabase_db_ai-sales-agent psql -U postgres -d intake_test -v ON_ERROR_STOP=1 --single-transaction' < supabase/migrations/NEW_MIGRATION.sql
+```
+
 Use the forwarded loopback port and different database names for DATABASE_URL and TEST_DATABASE_URL. Run the [validation guide](../specs/001-conversational-intake/quickstart.md). To verify persistence, record synthetic state, prompts, ordered messages and row counts privately, stop the app and tunnel, run `supabase stop` in DIR with backups enabled, then repeat startup, binding checks and forwarding. Never reset the database or remove volumes. Restart the app, compare both conversations and replay the original IDs. Expect identical results and no new rows.
