@@ -88,3 +88,23 @@ def test_resume_restarts_disputed_city_cycle(chat):
     resolved, current = chat.records.requests
     assert resolved == original and current.resolution_state == "open"
     assert current.reason == "clarification_limit" and "city" in current.flagged_fields
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_resume_restarts_minimum_cycle(chat, failures):
+    question = chat.send(*facts).reply
+    for _ in range(failures):
+        chat.send(text="não sei")
+    assert chat.state.failed_attempts == {"quantity": failures}
+    assert len(chat.records.requests) == failures - 1
+    op = Operator(reference="staff", owner_key="owner", conversation_id=chat.id)
+    operator(chat.store, op, chat.id, "take", "takeover")
+    operator(chat.store, op, chat.id, "resume", "resume")
+    assert not chat.state.failed_attempts
+    for attempts in ({}, {"quantity": 1}):
+        assert chat.send(text="não sei").reply == question
+        assert chat.state.failed_attempts == attempts
+    result = chat.send(text="não sei", mid="limit")
+    assert result.status == "sales_requested" and result.reply is None
+    assert chat.send(mid="limit") == result
+    assert len(chat.records.requests) == failures

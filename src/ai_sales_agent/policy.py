@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 if TYPE_CHECKING:
-    from .models import Conversation, Extraction
+    from .models import Conversation, Extraction, Prompt
 
 TextField = Literal[
     "name",
@@ -41,7 +41,6 @@ class Templates(Model):
     name: str = "Qual é o seu nome?"
     collect: str = "Pode informar {field}?"
     clarify: str = "Pode esclarecer o seguinte dado: {field}?"
-    clarify_quantity: str = "Pode esclarecer a quantidade de peças?"
     exact: str = "Qual é a quantidade exata de peças?"
     minimum: str = "Nosso pedido mínimo é de {minimum} peças. Você sabe se vai precisar de pelo menos essa quantidade?"
     use: str = "Os uniformes são para a equipe da cozinha, do salão ou para ambas?"
@@ -115,47 +114,42 @@ class QualificationPolicy(Model):
 def apply_changes(s: "Conversation", x: "Extraction", mid: str):
     from .models import Fact, Quantity
 
-    def resolve(field: FieldName):
-        if field in s.unresolved_fields:
-            s.unresolved_fields.remove(field)
-        s.failed_attempts.pop(field, None)
-
-    disputed = any(c.field == "quantity" and c.op == "ambiguous" for c in x.changes)
-    if x.minimum and not disputed:
-        # A stated bound replaces all earlier quantity evidence. A count from the
-        # same message is applied below.
-        s.revision += 1
-        resolve("quantity")
-        s.lead.quantity = Quantity()
+    prompt = s.pending_question
+    if prompt and prompt.kind == "minimum" and x.answer != "none":
+        s.failed_attempts.pop("quantity", None)
 
     for c in x.changes:
         s.revision += 1
+        if c.field == "quantity":
+            # Any quantity statement replaces all earlier quantity evidence.
+            s.lead.quantity = Quantity()
+            if c.op == "exact" and isinstance(c.value, int):
+                s.lead.quantity = Quantity(
+                    exact_count=c.value, evidence={"exact_count": [mid]}
+                )
+            elif c.op == "estimate" and isinstance(c.value, int):
+                s.lead.quantity = Quantity(
+                    estimate=c.value, evidence={"estimate": [mid]}
+                )
+            if c.op in ("exact", "clear"):
+                s.failed_attempts.pop("quantity", None)
+            continue
         if c.op == "ambiguous":
             if c.field not in s.unresolved_fields:
                 s.unresolved_fields.append(c.field)
             continue
-        resolve(c.field)
-        if c.field == "quantity":
-            if not isinstance(c.value, int):
-                s.lead.quantity = Quantity()
-            elif c.op == "exact":
-                s.lead.quantity = Quantity(
-                    exact_count=c.value, evidence={"exact_count": [mid]}
-                )
-            else:
-                s.lead.quantity = Quantity(
-                    estimate=c.value, evidence={"estimate": [mid]}
-                )
-        else:
-            setattr(
-                s.lead,
-                c.field,
-                Fact(value=c.value, message_ids=[mid], classification=c.classification)
-                if isinstance(c.value, str)
-                else None,
-            )
+        if c.field in s.unresolved_fields:
+            s.unresolved_fields.remove(c.field)
+        s.failed_attempts.pop(c.field, None)
+        setattr(
+            s.lead,
+            c.field,
+            Fact(value=c.value, message_ids=[mid], classification=c.classification)
+            if isinstance(c.value, str)
+            else None,
+        )
 
-    answer = x.minimum_answer(s.pending_question, s.policy_snapshot.minimum_quantity)
+    answer = x.minimum_answer(prompt, s.policy_snapshot.minimum_quantity)
     if answer is not None:
         q = s.lead.quantity
         s.revision += 1
@@ -171,8 +165,6 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
 def eligibility(s: "Conversation"):
     q = s.lead.quantity
     p = s.policy_snapshot
-    if "quantity" in s.unresolved_fields:
-        return "missing"
     if q.exact_count is not None:
         return "eligible" if q.exact_count >= p.minimum_quantity else "below"
     if q.threshold != p.minimum_quantity:
@@ -195,25 +187,32 @@ def missing(s: "Conversation") -> list[FieldName]:
     return required
 
 
-def disputes(s: "Conversation") -> list[FieldName]:
-    return [k for k in missing(s) if k in s.unresolved_fields]
+def disputes(s: "Conversation") -> list[TextField]:
+    return [k for k in s.policy_snapshot.required_fields if k in s.unresolved_fields]
+
+
+def unanswered(prompt: "Prompt", x: "Extraction") -> bool:
+    """Return whether a reply to a clarification failed to address its field."""
+    ops = {c.op for c in x.changes if c.field == prompt.field}
+    if prompt.kind == "minimum":
+        question_alone = x.questions and not x.changes
+        return (
+            x.answer == "none"
+            and not question_alone
+            and ops.isdisjoint({"exact", "clear"})
+        )
+    return prompt.kind == "clarify" and (
+        not x.questions or x.answer != "none" or "ambiguous" in ops
+    )
 
 
 def clarification_failed(s: "Conversation", x: "Extraction") -> bool:
     prompt = s.pending_question
-    pending = disputes(s)
-    if (
-        prompt
-        and prompt.kind == "clarify"
-        and prompt.field
-        and prompt.field in pending
-        and (
-            not x.questions
-            or x.answer != "none"
-            or any(c.field == prompt.field and c.op == "ambiguous" for c in x.changes)
-        )
-    ):
-        key = prompt.field
+    pending: list[FieldName] = [*disputes(s)]
+    if "quantity" in missing(s):
+        pending.append("quantity")
+    key = prompt.field if prompt else None
+    if prompt and key and key in pending and unanswered(prompt, x):
         s.failed_attempts[key] = s.failed_attempts.get(key, 0) + 1
     return any(
         s.failed_attempts.get(k, 0) >= s.policy_snapshot.max_clarification_attempts

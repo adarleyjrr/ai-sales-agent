@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, NonNegativeInt, PositiveInt, model_validator
 
-from .policy import FieldName, Model, QualificationPolicy
+from .policy import FieldName, Model, QualificationPolicy, TextField
 
 Text = Annotated[str, Field(pattern=r"\S")]
 Status = Literal[
@@ -145,7 +145,7 @@ class Exchange(Model):
 class Context(Model):
     text: Text
     facts: dict[str, str | int | bool | None] = Field(default_factory=dict)
-    unresolved: list[FieldName] = Field(default_factory=list)
+    unresolved: list[TextField] = Field(default_factory=list)
     prompt: Prompt | None = None
     recent: list[Exchange] = Field(default_factory=list, max_length=4)
     threshold: PositiveInt = 20
@@ -159,18 +159,6 @@ class Change(Model):
     evidence: Text
 
 
-class Minimum(Model):
-    threshold: PositiveInt
-    answer: bool
-    evidence: Text
-
-    def settles(self, required: int) -> bool | None:
-        """Return the minimum answer this bound implies, if it implies one."""
-        if self.answer:
-            return True if self.threshold >= required else None
-        return False if self.threshold <= required else None
-
-
 class Extraction(Model):
     changes: list[Change]
     answer: Literal["yes", "no", "none"]
@@ -178,21 +166,16 @@ class Extraction(Model):
         "none", "request_person", "continue_intake", "approve_summary", "reject_summary"
     ]
     questions: list[Text]
-    minimum: Minimum | None = None
 
     def minimum_answer(self, prompt: Prompt | None, threshold: int) -> bool | None:
-        explicit = self.minimum.settles(threshold) if self.minimum else None
         if (
             prompt
             and prompt.kind == "minimum"
             and prompt.threshold == threshold
             and self.answer != "none"
         ):
-            answer = self.answer == "yes"
-            if explicit is not None and explicit != answer:
-                raise ValueError("conflict")
-            return answer
-        return explicit
+            return self.answer == "yes"
+        return None
 
 
 def numeric_format(span: str, n: int) -> bool:
@@ -203,11 +186,6 @@ def numeric_format(span: str, n: int) -> bool:
 def validate_result(ctx: Context, raw: object) -> Extraction:
     x = Extraction.model_validate(raw)
     seen = set()
-    m = x.minimum
-    if m and (
-        m.evidence not in ctx.text or not numeric_format(m.evidence, m.threshold)
-    ):
-        raise ValueError("minimum")
     if any(q not in ctx.text for q in x.questions):
         raise ValueError("question")
     if (x.answer, x.intent) in {("yes", "reject_summary"), ("no", "approve_summary")}:
@@ -225,7 +203,8 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
             if c.op != "set" or c.classification not in allowed.get(c.field, set()):
                 raise ValueError("classification")
         if c.op in ("clear", "ambiguous"):
-            if c.value is not None or (c.field == "quantity" and answer is not None):
+            withdrawn = c.field == "quantity" and c.op == "clear"
+            if c.value is not None or (withdrawn and answer is not None):
                 raise ValueError("conflict")
         elif c.field == "quantity":
             if (
@@ -234,9 +213,10 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
                 or not numeric_format(c.evidence, c.value)
             ):
                 raise ValueError("count")
-            if c.op == "exact" and (
-                (answer is not None and (c.value >= ctx.threshold) != answer)
-                or (m and (c.value >= m.threshold) != m.answer)
+            if (
+                c.op == "exact"
+                and answer is not None
+                and (c.value >= ctx.threshold) != answer
             ):
                 raise ValueError("conflict")
         elif c.op != "set" or not isinstance(c.value, str) or c.value not in c.evidence:
@@ -252,7 +232,7 @@ class Conversation(Record):
     status: Status = "collecting"
     pending_question: Prompt | None = None
     interrupted_question: Prompt | None = None
-    unresolved_fields: list[FieldName] = Field(default_factory=list)
+    unresolved_fields: list[TextField] = Field(default_factory=list)
     failed_attempts: dict[FieldName, NonNegativeInt] = Field(default_factory=dict)
     saved_questions: list[SavedQuestion] = Field(default_factory=list)
     automation_mode: Literal["auto", "human"] = "auto"

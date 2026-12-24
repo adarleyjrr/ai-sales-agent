@@ -16,8 +16,8 @@ from ai_sales_agent.ports import InvalidExtraction, Unavailable
 
 from .fakes import change, facts, output
 
-VALID = json.dumps(output(minimum=None))
-APPROVAL = json.dumps(output(answer="yes", minimum=None))
+VALID = json.dumps(output())
+APPROVAL = json.dumps(output(answer="yes"))
 
 
 def candidate(text=VALID, reason=types.FinishReason.STOP, extra_parts=()):
@@ -51,7 +51,7 @@ def test_sdk_text_parts_and_usage():
         ),
     )
     result = Gemini(sdk, "test").extract(Context(text="oi"))
-    assert result.raw == output(minimum=None)
+    assert result.raw == output()
     assert (result.input_tokens, result.output_tokens) == (20, 10)
 
 
@@ -76,7 +76,7 @@ def test_sdk_transport_retry_budget(error, retry):
     provider = Gemini(sdk, "model", timeout=1, attempts=2, clock=clock, sleep=advance)
     ctx = Context(text="oi")
     if retry:
-        assert provider.extract(ctx).raw == output(minimum=None)
+        assert provider.extract(ctx).raw == output()
         assert call.call_count == 2
         assert 0 < call.call_args.kwargs["config"].http_options.timeout <= 300
     else:
@@ -102,9 +102,12 @@ def test_sdk():
     assert call.call_count == 1
     call.reset_mock()
     call.side_effect = [TimeoutError(), response()]
-    assert Gemini(sdk, "model", attempts=2, clock=lambda: now[0], sleep=sleep).extract(
-        ctx
-    ).raw == output(minimum=None)
+    assert (
+        Gemini(sdk, "model", attempts=2, clock=lambda: now[0], sleep=sleep)
+        .extract(ctx)
+        .raw
+        == output()
+    )
     cfg = call.call_args.kwargs["config"]
     assert (
         cfg.http_options.retry_options.attempts == 1
@@ -175,8 +178,8 @@ def test_total_deadline_releases_caller():
 @pytest.mark.parametrize(
     "payload",
     [
-        json.dumps(output(answer="yes")),
-        json.dumps(output(change("name", "Ana"), minimum=None)),
+        json.dumps(output(answer="yes", minimum=None)),
+        json.dumps(output(change("name", "Ana"))),
         VALID.replace('"answer": "none"', '"answer":"no","answer":"yes"'),
         VALID.replace(
             '"changes": []',
@@ -334,7 +337,7 @@ def test_work_before_call_uses_extraction_deadline(
 
 def test_explicit_nulls_are_valid():
     sdk = Mock()
-    raw = output(change("city", "Santos") | {"classification": None}, minimum=None)
+    raw = output(change("city", "Santos") | {"classification": None})
     sdk.models.generate_content.return_value = response(json.dumps(raw))
     assert Gemini(sdk, "test").extract(Context(text="Santos")).raw == raw
 
@@ -342,11 +345,10 @@ def test_explicit_nulls_are_valid():
 @pytest.mark.parametrize(
     "payload",
     [
-        output(),
-        output(change("quantity", 20), minimum=None),
-        output(minimum=None, status="confirmed"),
-        output(change("quantity", 20) | {"classification": "invalid"}, minimum=None),
-        output(minimum={"threshold": 20, "answer": True}),
+        output(minimum=None),
+        output(change("quantity", 20)),
+        output(status="confirmed"),
+        output(change("quantity", 20) | {"classification": "invalid"}),
     ],
 )
 def test_gemini_rejects_schema_violations_before_returning(payload):

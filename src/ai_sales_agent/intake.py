@@ -43,12 +43,7 @@ def public(s: Conversation) -> PublicLead:
         for k in FIELDS
         if (f := getattr(s.lead, k)) and k not in s.unresolved_fields
     }
-    q = s.lead.quantity
-    quantity = (
-        PublicQuantity()
-        if "quantity" in s.unresolved_fields
-        else PublicQuantity(**q.model_dump(exclude={"evidence"}))
-    )
+    quantity = PublicQuantity(**s.lead.quantity.model_dump(exclude={"evidence"}))
     return PublicLead(quantity=quantity, **values)
 
 
@@ -111,8 +106,7 @@ def decide(s: Conversation, x: Extraction, mid: str) -> str | None:
         return p.templates.confirmed
     if needed:
         s.status = "collecting"
-        ambiguous = disputes(s)
-        field = "quantity" if "quantity" in ambiguous else (ambiguous or needed)[0]
+        field = (disputes(s) or needed)[0]
         # Keep a withdrawn requirement in focus when returning from review.
         if field != "quantity" and not review and should_ask_use(s, x):
             s.asked_use = True
@@ -157,24 +151,24 @@ def advance(
     p = s.policy_snapshot
     s.saved_questions.extend(SavedQuestion(message_id=mid, span=q) for q in x.questions)
     choosing = s.status == "product_choice"
-    if x.intent == "request_person":
-        return None, escalate(s, mid, "product_help" if choosing else "direct_request")
-    if s.status == "below_minimum_paused" and not revised:
-        return None, None
     pending_offer = (
         s.status == "sales_offer"
         and not threshold_changed
         and eligibility(s) == "below"
     )
-    if pending_offer and x.answer != "none":
-        if x.answer == "yes":
-            return None, escalate(s, mid, "below_minimum_accepted")
+    if pending_offer and x.answer == "yes":
+        return None, escalate(s, mid, "below_minimum_accepted")
+    if x.intent == "request_person":
+        return None, escalate(s, mid, "product_help" if choosing else "direct_request")
+    if s.status == "below_minimum_paused" and not revised:
+        return None, None
+    if pending_offer and x.answer == "no":
         s.status = "below_minimum_paused"
         s.pending_question = None
         return None, None
     if clarification_failed(s, x):
         return None, escalate(s, mid, "clarification_limit")
-    edited = bool(x.changes or x.minimum)
+    edited = bool(x.changes)
     if (
         s.pending_question
         and s.pending_question.kind == "review"
@@ -247,7 +241,7 @@ def process_message(
                 x = validate_result(ctx, completion.raw)
             except ValueError:
                 raise InvalidExtraction from None
-            revised = bool(x.minimum or any(c.field == "quantity" for c in x.changes))
+            revised = any(c.field == "quantity" for c in x.changes)
             threshold_changed = s.policy_snapshot.minimum_quantity != p.minimum_quantity
             if threshold_changed:
                 q = s.lead.quantity
@@ -325,6 +319,7 @@ def operator(
                 s.status = "collecting"
                 s.pending_question = s.interrupted_question = None
                 s.lead.pending_review = None
+                s.failed_attempts.pop("quantity", None)
                 for key in disputes(s):
                     if (
                         s.failed_attempts.get(key, 0)

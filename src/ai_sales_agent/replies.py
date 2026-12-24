@@ -1,13 +1,13 @@
 from collections.abc import Sequence
 
 from .models import Conversation, Prompt, PublicLead
-from .policy import FieldName, Templates
+from .policy import FieldName, Templates, TextField
 
 
 def collect(s: Conversation, field: FieldName) -> Prompt:
     t = s.policy_snapshot.templates
     lead = s.lead
-    if field != "quantity" and field in s.unresolved_fields:
+    if field in s.unresolved_fields:
         return Prompt(
             kind="clarify",
             field=field,
@@ -15,12 +15,6 @@ def collect(s: Conversation, field: FieldName) -> Prompt:
         )
     if field == "quantity":
         n = s.policy_snapshot.minimum_quantity
-        if field in s.unresolved_fields:
-            return Prompt(
-                kind="clarify",
-                field=field,
-                text=t.clarify_quantity,
-            )
         if lead.quantity.minimum_answer:
             return Prompt(kind="exact", field=field, text=t.exact)
         return Prompt(
@@ -37,15 +31,13 @@ def collect(s: Conversation, field: FieldName) -> Prompt:
 
 
 def summary(
-    lead: PublicLead, t: Templates, unresolved: Sequence[FieldName] = ()
+    lead: PublicLead, t: Templates, unresolved: Sequence[TextField] = ()
 ) -> str:
     parts = [
         t.fact.format(field=t.label(k), value=v)
         for k, v in lead.model_dump(exclude_none=True, exclude={"quantity"}).items()
     ]
-    parts.extend(
-        t.uncertain.format(field=t.label(k)) for k in unresolved if k != "quantity"
-    )
+    parts.extend(t.uncertain.format(field=t.label(k)) for k in unresolved)
     if lead.quantity.exact_count is not None:
         parts.append(t.count.format(count=lead.quantity.exact_count))
     q = lead.quantity

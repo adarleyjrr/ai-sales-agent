@@ -106,7 +106,7 @@ def test_atomic(chat, existing, failure, monkeypatch):
 
             m.setattr(chat.script, "extract", timeout)
         extra = (
-            {"minimum": {"answer": True, "threshold": 20, "evidence": "pelo menos 20"}}
+            {"answer": "yes", "intent": "reject_summary"}
             if failure == "conflict"
             else {}
         )
@@ -141,18 +141,15 @@ def test_total_budget_expired_before_commit(chat, monkeypatch):
     assert chat.send(mid="retry").status == "collecting"
 
 
-@pytest.mark.parametrize(
-    "op,span", [("clear", "retire a quantidade"), ("ambiguous", "15 ou 25")]
-)
 @pytest.mark.parametrize("answer", ["yes", "no"])
-def test_minimum_conflict_rolls_back_then_accepts_estimate(chat, op, span, answer):
+def test_minimum_conflict_rolls_back_then_accepts_estimate(chat, answer):
     chat.send(*facts)
     assert chat.state.pending_question.kind == "minimum"
     before = deepcopy(chat.records)
     with pytest.raises(InvalidExtraction):
         chat.send(
             change("city", "Santos"),
-            change("quantity", None, op, span),
+            change("quantity", None, "clear", "retire a quantidade"),
             answer=answer,
             mid="retry",
         )

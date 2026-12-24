@@ -21,11 +21,6 @@ def compare(case, x: Extraction):
         "answer": (x.answer, case.get("answer", "none"), "none"),
         "intent": (x.intent, case.get("intent", "none"), "none"),
         "questions": (sorted(x.questions), sorted(case.get("questions", [])), []),
-        "minimum": (
-            x.minimum and x.minimum.model_dump(exclude={"evidence"}),
-            case.get("minimum"),
-            None,
-        ),
     }
     extra |= {
         k

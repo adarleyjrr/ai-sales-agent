@@ -119,3 +119,26 @@ def test_offer_answer_expires_when_threshold_changes(chat, answer):
     result = chat.send(answer=answer)
     assert result.status == "sales_offer" and "30" in result.reply
     assert not chat.records.requests
+
+
+@pytest.mark.parametrize(
+    "changes, answer, minimum, reason",
+    [
+        ([], "yes", 20, "below_minimum_accepted"),
+        ([change("quantity", 18)], "yes", 20, "below_minimum_accepted"),
+        ([], "none", 20, "direct_request"),
+        ([], "no", 20, "direct_request"),
+        ([], "yes", 30, "direct_request"),
+        ([change("quantity", 20)], "yes", 20, "direct_request"),
+    ],
+)
+def test_offer_reply_that_requests_person(chat, changes, answer, minimum, reason):
+    assert chat.send(*facts, change("quantity", 19)).status == "sales_offer"
+    chat.policy.minimum_quantity = minimum
+    result = chat.send(*changes, answer=answer, intent="request_person", mid="help")
+    assert result.status == "sales_requested" and result.reply is None
+    calls = len(chat.script.calls)
+    assert chat.send(mid="help") == result and len(chat.script.calls) == calls
+    (request,) = chat.records.requests
+    assert request.reason == reason and request.message_id == "help"
+    assert not chat.state.lead.pending_review and not chat.state.lead.confirmed_review

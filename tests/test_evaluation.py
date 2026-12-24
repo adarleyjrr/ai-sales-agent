@@ -27,8 +27,6 @@ def scripted(c):
         for k, v in c["expected"].items()
     ]
     signals = {k: c[k] for k in ("answer", "intent", "questions") if k in c}
-    if "minimum" in c:
-        signals["minimum"] = c["minimum"] | {"evidence": c["text"]}
     return output(*changes, **signals)
 
 
@@ -94,6 +92,47 @@ QUESTION = "O tecido dos uniformes é antialérgico?"
             [],
         ),
         ("phone-withdrawal", output(), {"missing": ["phone"]}, []),
+        *(
+            (
+                id,
+                output(change("quantity", n, span=str(n)), answer=answer),
+                {
+                    "value": ["quantity"],
+                    "operation": ["quantity"],
+                    "uncertainty": ["quantity"],
+                },
+                ["exact_count"],
+            )
+            for id, n, answer in [
+                ("minimum-limit", 20, "none"),
+                ("minimum-range", 40, "none"),
+                ("minimum-yes-limit", 30, "yes"),
+            ]
+        ),
+        (
+            "minimum-limit",
+            output(change("quantity", None, "ambiguous", "Até 20"), answer="no"),
+            {"signal": ["answer"], "unexpected": ["answer"]},
+            ["answer"],
+        ),
+        (
+            "minimum-range",
+            output(change("quantity", None, "ambiguous", "30 e 40"), answer="yes"),
+            {"signal": ["answer"], "unexpected": ["answer"]},
+            ["answer"],
+        ),
+        (
+            "minimum-yes-limit",
+            output(change("quantity", None, "ambiguous", "até 30")),
+            {"signal": ["answer"]},
+            [],
+        ),
+        (
+            "minimum-yes-limit",
+            output(answer="yes"),
+            {"missing": ["quantity"], "uncertainty": ["quantity"]},
+            [],
+        ),
         ("request-person", output(), {"signal": ["intent"]}, []),
         ("product-question", output(), {"signal": ["questions"]}, []),
         (

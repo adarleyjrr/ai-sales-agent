@@ -149,3 +149,30 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 - Run 11 is the first complete run and the new baseline. No regression comparison was possible because the suite changed. Unavailable cases have no usage and provide no evidence. Runs 5–10 were incomplete.
 - Provider availability remains a risk. One case in run 11 took longer than the 10-second runtime default.
 - Separate probes answering the minimum question with “menos de 10” and “pelo menos 10” returned only the bound and, for “menos de 10”, a direct no. One of six probes was unavailable. The suite does not include these two replies.
+
+## Phase 13 implementation checks, 2026-12-24
+
+- T092 (SC-003, SC-005) removed the separate bound from extraction, validation, policy, the Gemini schema and the evaluator. “15 ou 25”, “até 20” and “pelo menos 50” each cleared an earlier count, estimate or minimum answer, left no unresolved field and asked the minimum question. A yes then reached review. “Sim” or “não” beside an ambiguous quantity counted, while one contradicting an exact count was rejected without changing records.
+- T093 (SC-004) counted “não sei”, an estimate and an ambiguous quantity as unsuccessful replies to the minimum question. In every pairing the second produced one silent `clarification_limit` request and replay added nothing. A product question alone left the count unchanged. An exact count, a yes or no, a withdrawal and an authorized resume cleared it. A yes to a question naming a superseded minimum neither failed nor qualified.
+- T094 (SC-004) recorded `below_minimum_accepted` for a yes that also asked for a person, including beside a revised count still below the minimum. Without a yes, after a minimum change or once the count met it, the reason stayed `direct_request`. Each case left one silent request, an unconfirmed lead and no duplicate on replay.
+- With the previous source restored, the new behavior tests failed. With the changes, Python 3.12 passed `make format` and `make check` with 252 offline tests. Extraction and storage were simulated. `make setup` was not rerun because dependencies did not change.
+- `make integration` passed all five tests against `intake_test` with scripted extraction. No migration was added and none is pending on the development database. The live HTTP restart smoke test was not repeated.
+- Policy snapshots stored before this change would no longer load. A read-only check found no conversations in the development database and none with the old template in `intake_test`, so nothing was cleared. The six development conversations recorded in phase 11 were already gone. Table statistics show six inserts and no row deletions, which is consistent with a truncate.
+
+### Live Gemini evaluation (SC-006)
+
+`make eval` used the 22-case suite (`6735bb5416b0`), Gemini 3.1 Flash Lite and schema prefix `78a49704611d`. The configuration prefix was `e0d22c852a89` at 10 seconds and one attempt per case, `091ddaac3f77` at 20 seconds and six and `b86e326aa1c1` at 60 seconds and 12. “Draft” is an earlier wording of `intake-9` that was replaced before commit.
+
+| Run | Prompt | Limit | Passed | Unavailable | Discrepancies | Total ms | Reported input tokens | Reported output tokens |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | intake-9 draft | 10 s | 18/22 | 2 | phone-withdrawal, minimum-range | 14,521 | 19,756 | 1,236 |
+| 2 | intake-9 | 20 s | 19/22 | 3 | None | 35,588 | 19,277 | 1,288 |
+| 3 | intake-9 | 20 s | 16/22 | 6 | None | 47,798 | 16,053 | 1,165 |
+| 4 | intake-9 | 20 s | 19/22 | 3 | None | 29,963 | 19,164 | 1,299 |
+| 5 | intake-9 | 20 s | 18/22 | 4 | None | 39,180 | 18,280 | 1,113 |
+| 6 | intake-9 | 60 s | 20/22 | 2 | None | 45,839 | 20,110 | 1,173 |
+| 7 | intake-9 | 60 s | 22/22 | 0 | None | 58,111 | 22,236 | 1,597 |
+
+- In run 1 the draft returned an unstated answer for “Entre 30 e 40” and treated a phone withdrawal as a rejection. The final wording addresses both, and neither recurred where the case was available.
+- Run 7 is the first complete run and the new baseline. No regression comparison was possible because the suite changed. Unavailable cases have no usage and provide no evidence. Runs 1–6 were incomplete.
+- Provider availability remains a risk. One case in run 7 took longer than the 10-second runtime default.

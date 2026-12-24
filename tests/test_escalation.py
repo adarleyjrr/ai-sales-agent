@@ -58,14 +58,16 @@ def test_counters(chat):
 def test_quantity_clarification_uses_current_limit(chat, initial_limit, active_limit):
     chat.policy.max_clarification_attempts = initial_limit
     chat.send(*facts, change("quantity", 20))
-    dispute = chat.send(change("quantity", None, "ambiguous", "15 ou 25"))
-    assert dispute.reply == chat.policy.templates.clarify_quantity
+    question = chat.policy.templates.minimum.format(minimum=20)
+    assert (
+        chat.send(change("quantity", None, "ambiguous", "15 ou 25")).reply == question
+    )
     assert not chat.state.failed_attempts
 
     for attempt in range(1, active_limit):
         result = chat.send(text="Ainda não sei")
         assert chat.state.failed_attempts == {"quantity": attempt}
-        assert result.reply == chat.policy.templates.clarify_quantity
+        assert result.reply == question
         assert not chat.records.requests
         if attempt == 1:
             chat.policy.max_clarification_attempts = active_limit
@@ -210,3 +212,83 @@ def test_question_without_failed_clarification_offers_choice(
     assert result.status == "product_choice"
     assert chat.state.failed_attempts == attempts
     assert not chat.records.requests
+
+
+UNCLEAR = {
+    "unknown": [],
+    "estimate": [change("quantity", 30, "estimate", "uns 30")],
+    "ambiguous": [change("quantity", None, "ambiguous", "até 20")],
+}
+
+
+@pytest.mark.parametrize("first", UNCLEAR)
+@pytest.mark.parametrize("second", UNCLEAR)
+def test_unclear_minimum_replies_reach_limit(chat, first, second):
+    question = chat.send(*facts).reply
+    result = chat.send(*UNCLEAR[first], text="não sei uns 30 até 20")
+    assert result.reply == question and chat.state.failed_attempts == {"quantity": 1}
+
+    result = chat.send(*UNCLEAR[second], text="não sei uns 30 até 20", mid="limit")
+    assert result.status == "sales_requested" and result.reply is None
+    calls = len(chat.script.calls)
+    assert chat.send(mid="limit") == result and len(chat.script.calls) == calls
+    (request,) = chat.records.requests
+    assert request.reason == "clarification_limit"
+    assert request.flagged_fields == ["quantity"] and request.message_id == "limit"
+    assert not chat.state.lead.confirmed_review
+
+
+def test_product_question_alone_is_not_a_failed_minimum_reply(chat):
+    question = chat.send(*facts).reply
+    chat.send(text="não sei")
+    result = chat.send(questions=["Tem azul?"])
+    assert result.status == "product_choice" and not chat.records.requests
+    assert chat.state.failed_attempts == {"quantity": 1}
+    assert chat.send(intent="continue_intake").reply == question
+    assert chat.state.failed_attempts == {"quantity": 1}
+    assert chat.send(text="não sei").status == "sales_requested"
+
+
+def test_unclear_minimum_reply_with_question_counts(chat):
+    chat.send(*facts)
+    chat.send(text="não sei")
+    result = chat.send(*UNCLEAR["ambiguous"], questions=["Tem azul?"])
+    assert result.status == "sales_requested" and result.reply is None
+    (request,) = chat.records.requests
+    assert request.reason == "clarification_limit"
+    assert [q.span for q in request.saved_questions] == ["Tem azul?"]
+
+
+@pytest.mark.parametrize(
+    "changes, answer, status",
+    [
+        ([change("quantity", 20)], "none", "awaiting_confirmation"),
+        ([change("quantity", 19)], "none", "sales_offer"),
+        ([], "yes", "awaiting_confirmation"),
+        ([], "no", "sales_offer"),
+        (UNCLEAR["ambiguous"], "yes", "awaiting_confirmation"),
+        ([change("quantity", None, "clear", "retire")], "none", "collecting"),
+    ],
+)
+def test_resolved_minimum_reply_restarts_count(chat, changes, answer, status):
+    question = chat.send(*facts).reply
+    chat.send(text="não sei")
+    assert chat.state.failed_attempts == {"quantity": 1}
+    assert chat.send(*changes, answer=answer).status == status
+    assert not chat.state.failed_attempts
+    if status == "sales_offer":
+        chat.send(answer="no")
+    if status != "collecting":
+        assert chat.send(*UNCLEAR["ambiguous"]).reply == question
+        assert not chat.state.failed_attempts
+    assert chat.send(text="não sei").reply == question
+    assert chat.state.failed_attempts == {"quantity": 1}
+    assert not chat.records.requests
+
+
+def test_answer_to_superseded_minimum_is_not_a_failure(chat):
+    chat.send(*facts)
+    chat.send(text="não sei")
+    chat.policy = QualificationPolicy(minimum_quantity=30)
+    assert "30" in chat.send(answer="yes").reply
+    assert not chat.state.failed_attempts and not chat.records.requests

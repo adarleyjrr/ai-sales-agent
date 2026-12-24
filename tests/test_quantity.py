@@ -12,108 +12,78 @@ def q(n):
     return change("quantity", n)
 
 
-def bound(threshold, answer=True):
-    span = f"{'pelo menos' if answer else 'menos de'} {threshold}"
-    return {"threshold": threshold, "answer": answer, "evidence": span}
+def ambiguous(span):
+    return change("quantity", None, "ambiguous", span)
 
 
-@pytest.mark.parametrize(
-    "threshold, answer, settled, status",
-    [
-        (50, True, True, "awaiting_confirmation"),
-        (20, True, True, "awaiting_confirmation"),
-        (10, False, False, "sales_offer"),
-        (20, False, False, "sales_offer"),
-        (10, True, None, "collecting"),
-        (50, False, None, "collecting"),
-    ],
-)
-@pytest.mark.parametrize("earlier", [None, "exact", "disputed"])
-def test_stated_bound(chat, threshold, answer, settled, status, earlier):
-    m = bound(threshold, answer)
-    if earlier == "exact":
-        chat.send(q(30))
-    elif earlier == "disputed":
-        chat.send(change("quantity", None, "ambiguous", "15 ou 25"))
-    text = "André Campinas uniformes 00123 " + m["evidence"]
-    r = chat.send(*facts, text=text, minimum=m, mid="bound")
-    assert r.status == status and r.lead.city == "Campinas"
-    known = settled is not None
-    assert r.lead.quantity.model_dump() == {
-        "exact_count": None,
-        "estimate": None,
-        "minimum_answer": settled,
-        "threshold": 20 if known else None,
-    }
-    assert chat.state.lead.quantity.evidence == (
-        {"minimum_answer": ["bound"]} if known else {}
-    )
-    if not known:
-        assert r.missing_fields == ["quantity"]
-        assert r.reply == chat.policy.templates.minimum.format(minimum=20)
-        assert chat.send(answer="yes").status == "awaiting_confirmation"
+UNKNOWN = dict.fromkeys(["exact_count", "estimate", "minimum_answer", "threshold"])
 
 
-@pytest.mark.parametrize(
-    "count, m, answer",
-    [
-        (25, bound(50), "none"),
-        (15, bound(10, False), "none"),
-        (None, bound(10, False), "yes"),
-        (None, bound(50), "no"),
-    ],
-)
-def test_bound_conflicts_are_atomic(chat, count, m, answer):
+@pytest.mark.parametrize("span", ["15 ou 25", "até 20", "pelo menos 50"])
+@pytest.mark.parametrize("earlier", ["none", "exact", "estimate", "answer"])
+def test_ambiguous_quantity_is_unknown(chat, span, earlier):
     chat.send(*facts)
-    before = deepcopy(chat.records)
-    with pytest.raises(InvalidExtraction):
-        chat.send(
-            *([q(count)] if count else []),
-            text=f"{count} {m['evidence']}",
-            minimum=m,
-            answer=answer,
-        )
-    assert chat.records == before
+    if earlier == "exact":
+        assert chat.send(q(20)).status == "awaiting_confirmation"
+    elif earlier == "estimate":
+        chat.send(change("quantity", 30, "estimate"), answer="yes")
+    elif earlier == "answer":
+        chat.send(answer="no")
+    r = chat.send(ambiguous(span))
+    assert r.status == "collecting" and r.missing_fields == ["quantity"]
+    assert r.lead.quantity.model_dump() == UNKNOWN
+    assert r.reply == chat.policy.templates.minimum.format(minimum=20)
+    s = chat.state
+    assert not s.lead.quantity.evidence and not s.unresolved_fields
+    assert s.lead.pending_review is None and not chat.records.requests
+
+    r = chat.send(answer="yes")
+    assert r.status == "awaiting_confirmation" and r.lead.quantity.exact_count is None
+    assert "pelo menos 20 peças" in r.reply
 
 
-def test_unsettled_bound_keeps_count_from_same_message(chat):
+@pytest.mark.parametrize(
+    "answer, status", [("yes", "awaiting_confirmation"), ("no", "sales_offer")]
+)
+def test_answer_beside_ambiguous_quantity(chat, answer, status):
+    chat.send(*facts, change("quantity", 40, "estimate"))
+    assert chat.state.pending_question.kind == "minimum"
+    r = chat.send(ambiguous("até 30"), answer=answer, mid="both")
+    assert r.status == status
+    assert r.lead.quantity.model_dump() == UNKNOWN | {
+        "minimum_answer": answer == "yes",
+        "threshold": 20,
+    }
+    assert chat.state.lead.quantity.evidence == {"minimum_answer": ["both"]}
+    assert "30" not in r.reply and "40" not in r.reply
+
+
+def test_ambiguous_quantity_keeps_other_facts(chat):
     r = chat.send(
-        *facts,
-        change("quantity", 30, "estimate"),
-        text="André Campinas uniformes 00123 uns 30, pelo menos 10",
-        minimum=bound(10),
+        facts[0], ambiguous("entre 30 e 40"), text="André, entre 30 e 40 peças"
     )
-    assert r.lead.quantity.estimate == 30 and r.lead.quantity.minimum_answer is None
+    assert r.lead.name == "André" and "cidade" not in r.missing_fields
+    assert r.missing_fields == ["phone", "city", "product", "quantity"]
+    assert "telefone" in r.reply and not chat.state.failed_attempts
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_ambiguous_quantity_withdraws_offer(chat, paused):
+    chat.send(*facts, q(19))
+    if paused:
+        assert chat.send(answer="no").status == "below_minimum_paused"
+    r = chat.send(ambiguous("15 ou 25"), answer="none" if paused else "yes")
+    assert r.status == "collecting" and not chat.records.requests
     assert chat.state.pending_question.kind == "minimum"
 
 
-def test_unsettled_bound_keeps_dispute_from_same_message(chat):
-    r = chat.send(
-        *facts,
-        change("quantity", None, "ambiguous", "15 ou 25"),
-        text="André Campinas uniformes 00123 15 ou 25, pelo menos 10",
-        minimum=bound(10),
-    )
-    assert r.missing_fields == ["quantity"]
-    assert chat.state.pending_question.kind == "clarify"
-    for status in ("collecting", "sales_requested"):
-        r = chat.send(
-            change("quantity", None, "ambiguous", "15 ou 25"),
-            text="15 ou 25, pelo menos 10",
-            minimum=bound(10),
-        )
-        assert r.status == status
-    (request,) = chat.records.requests
-    assert request.reason == "clarification_limit"
-
-
-def test_bound_replaces_count_in_summary(chat):
-    assert "30 peças" in chat.send(*facts, q(30)).reply
-    r = chat.send(text="pelo menos 50", minimum=bound(50), answer="yes")
-    assert r.status == "awaiting_confirmation" and r.lead.quantity.exact_count is None
-    summary = chat.state.lead.pending_review.summary_text
-    assert "pelo menos 20 peças" in summary
-    assert "30" not in summary and "50" not in summary
+@pytest.mark.parametrize("count, answer", [(15, "yes"), (25, "no")])
+def test_count_contradicting_answer_is_atomic(chat, count, answer):
+    chat.send(*facts)
+    before = deepcopy(chat.records)
+    with pytest.raises(InvalidExtraction):
+        chat.send(q(count), answer=answer)
+    assert chat.records == before
 
 
 def test_estimate_replaces_yes(chat):
@@ -151,12 +121,8 @@ def test_estimate(chat):
 
 
 def test_threshold(chat):
-    a = chat.send(
-        *facts,
-        text="André Campinas uniformes 00123 pelo menos 20",
-        minimum={"answer": True, "threshold": 20, "evidence": "pelo menos 20"},
-    )
-    assert a.status == "awaiting_confirmation"
+    a = chat.send(*facts)
+    assert chat.send(answer="yes").status == "awaiting_confirmation"
     chat.policy = QualificationPolicy(minimum_quantity=30)
     assert "30" in chat.send(answer="yes").reply
     assert chat.send(mid="1") == a
@@ -168,47 +134,11 @@ def test_threshold(chat):
     assert not chat.send().missing_fields
 
 
-def test_dispute(chat):
-    chat.send(*facts, q(20))
-    a = chat.send(change("quantity", None, "ambiguous", "15 ou 25"))
-    assert a.status == "collecting" and not any(a.lead.quantity.model_dump().values())
-    assert chat.send(answer="yes").status == "collecting"
-    assert chat.send(q(25)).status == "awaiting_confirmation"
-
-
-def test_explicit_threshold_resolves_dispute(chat):
-    chat.send(*facts, q(20))
-    chat.send(change("quantity", None, "ambiguous", "15 ou 25"))
-    r = chat.send(
-        text="pelo menos 20",
-        minimum={"answer": True, "threshold": 20, "evidence": "pelo menos 20"},
-    )
-    assert r.status == "awaiting_confirmation" and r.lead.quantity.exact_count is None
-    assert chat.state.lead.quantity.evidence == {"minimum_answer": ["3"]}
-
-
 def test_correction_replaces_count(chat):
     chat.send(*facts, q(50))
     r = chat.send(q(15), text="Não são 50, são 15")
     assert r.status == "sales_offer" and r.lead.quantity.exact_count == 15
     assert chat.state.lead.quantity.evidence == {"exact_count": ["2"]}
-
-
-def test_correct_with_minimum(chat):
-    chat.send(*facts, q(20))
-    for answer, text, status in [
-        (False, "menos de 20", "sales_offer"),
-        (True, "pelo menos 20", "awaiting_confirmation"),
-    ]:
-        r = chat.send(
-            text=text, minimum={"answer": answer, "threshold": 20, "evidence": text}
-        )
-        assert r.status == status and r.lead.quantity.exact_count is None
-        assert chat.state.lead.quantity.evidence == {"minimum_answer": [str(chat.n)]}
-        if not answer:
-            assert not chat.state.lead.pending_review
-            chat.send(q(19))
-            chat.send(answer="no")
 
 
 def test_estimate_replaces_minimum(chat):
@@ -228,39 +158,6 @@ def test_estimate_replaces_minimum(chat):
         }
         assert r.status == ("collecting" if exact else "awaiting_confirmation")
     assert chat.send(q(19)).lead.quantity.threshold is None
-
-
-@pytest.mark.parametrize("together", [True, False])
-@pytest.mark.parametrize("exact", [True, False])
-def test_independent_minimum_with_count_then_estimate(chat, together, exact):
-    chat.policy.require_exact_quantity = exact
-    chat.send(*facts)
-    if not together:
-        chat.send(q(25), mid="count")
-    result = chat.send(
-        *([q(25)] if together else []),
-        text="25, pelo menos 20" if together else "pelo menos 20",
-        minimum={"threshold": 20, "answer": True, "evidence": "pelo menos 20"},
-        mid="ack",
-    )
-    assert result.lead.quantity.exact_count == (25 if together else None)
-    assert (
-        result.lead.quantity.minimum_answer is True
-        and result.lead.quantity.threshold == 20
-    )
-    assert chat.state.lead.quantity.evidence == {
-        **({"exact_count": ["ack"]} if together else {}),
-        "minimum_answer": ["ack"],
-    }
-    estimate = chat.send(change("quantity", 30, "estimate"), mid="estimate")
-    assert estimate.lead.quantity.exact_count is None
-    assert (
-        estimate.lead.quantity.estimate == 30
-        and estimate.lead.quantity.minimum_answer is None
-    )
-    assert chat.state.lead.quantity.evidence == {"estimate": ["estimate"]}
-    assert estimate.status == "collecting"
-    assert chat.state.pending_question.kind == "minimum"
 
 
 @pytest.mark.parametrize("action", ["threshold", "replacement", "withdrawal"])
@@ -288,18 +185,6 @@ def test_retire_old_acknowledgment(chat, action):
     )
 
 
-def test_conflicting_count_and_acknowledgment_are_atomic(chat):
-    chat.send(*facts, q(25))
-    before = chat.records
-    with pytest.raises(InvalidExtraction):
-        chat.send(
-            q(25),
-            text="25, menos de 20",
-            minimum={"threshold": 20, "answer": False, "evidence": "menos de 20"},
-        )
-    assert chat.records == before
-
-
 @pytest.mark.parametrize(
     "count, known",
     [
@@ -315,7 +200,7 @@ def test_changed_minimum_hides_old_acknowledgment(chat, count, known):
     before = deepcopy(chat.records)
     chat.policy = QualificationPolicy(minimum_quantity=30)
     with pytest.raises(InvalidExtraction):
-        chat.send(text="pelo menos 20", minimum=bound(30), mid="retry")
+        chat.send(q(35), text="pelo menos 30", mid="retry")
     assert chat.records == before
 
     ctx = chat.script.calls[-1]
@@ -327,14 +212,13 @@ def test_changed_minimum_hides_old_acknowledgment(chat, count, known):
         m.text for m in before.messages if m.position == 1
     ]
 
-    result = chat.send(
-        text="pelo menos 30",
-        minimum={"answer": True, "threshold": 30, "evidence": "pelo menos 30"},
-        mid="retry",
+    result = chat.send(answer="yes", mid="retry")
+    assert chat.script.calls[-1] == ctx.model_copy(update={"text": "sim"})
+    # The visible question named the old minimum, so its answer cannot count.
+    assert result.lead.quantity.minimum_answer is None
+    assert result.status == (
+        "awaiting_confirmation" if "exact_count" in known else "collecting"
     )
-    assert chat.script.calls[-1] == ctx.model_copy(update={"text": "pelo menos 30"})
-    assert result.status == "awaiting_confirmation"
-    assert result.lead.quantity.threshold == 30
     calls = len(chat.script.calls)
     assert chat.send(mid="retry") == result and chat.send(mid="ack") == original
     assert len(chat.script.calls) == calls

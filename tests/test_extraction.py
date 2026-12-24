@@ -33,11 +33,7 @@ def count(value: object = 15, op="exact", span="15"):
                 "evidence": "restaurante",
             }
         ),
-        result(
-            count(),
-            minimum={"threshold": 20, "answer": True, "evidence": "pelo menos 20"},
-        ),
-        result(count(), minimum={"threshold": 30, "answer": False, "evidence": "15"}),
+        result(minimum=None),
         result(count() | {"id": "m1"}),
         result() | {"questions": ["invented"]},
         result() | {"answer": True},
@@ -99,23 +95,32 @@ def test_classification_scope(bad):
         validate_result(Context(text="x 15"), result(bad))
 
 
-@pytest.mark.parametrize("op", ["ambiguous", "clear"])
+MINIMUM = Prompt(kind="minimum", text="Pelo menos 20?", threshold=20)
+
+
 @pytest.mark.parametrize("answer", ["yes", "no"])
-def test_quantity_conflicts_with_minimum_evidence(op, answer):
-    change = count(None, op, "quantidade")
-    prompt = Prompt(kind="minimum", text="Pelo menos 20?", threshold=20)
-    ctx = Context(text="quantidade 20", prompt=prompt)
-    explicit = {"threshold": 20, "answer": answer == "yes", "evidence": "20"}
-    for evidence in ({"answer": answer}, {"minimum": explicit}):
+@pytest.mark.parametrize(
+    "change, conflicts",
+    [
+        (count(None, "clear", "quantidade"), {"yes", "no"}),
+        (count(None, "ambiguous", "quantidade"), set()),
+        (count(15, "estimate"), set()),
+        (count(15), {"yes"}),
+        (count(20, span="20"), {"no"}),
+    ],
+)
+def test_quantity_beside_minimum_answer(change, conflicts, answer):
+    ctx = Context(text="quantidade 15 20", prompt=MINIMUM)
+    raw = result(change) | {"answer": answer}
+    if answer in conflicts:
         with pytest.raises(ValueError, match="conflict"):
-            validate_result(ctx, result(change) | evidence)
+            validate_result(ctx, raw)
+    else:
+        assert validate_result(ctx, raw).answer == answer
 
     for unrelated in (
         Prompt(kind="review", text="Correto?"),
         Prompt(kind="minimum", text="Pelo menos 30?", threshold=30),
     ):
-        valid = validate_result(
-            Context(text=ctx.text, prompt=unrelated),
-            result(change) | {"answer": answer},
-        )
-        assert valid.changes[0].op == op
+        valid = validate_result(Context(text=ctx.text, prompt=unrelated), raw)
+        assert valid.changes[0].op == change["op"]
