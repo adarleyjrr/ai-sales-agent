@@ -1,10 +1,14 @@
 from copy import deepcopy
+from unittest.mock import Mock
 
 import pytest
 
+from ai_sales_agent import ports
+from ai_sales_agent.adapters.gemini import Gemini
+from ai_sales_agent.intake import process_message
 from ai_sales_agent.ports import Caller, Forbidden, InvalidExtraction, Unavailable
 
-from .fakes import Chat, change
+from .fakes import Chat, Records, change, facts
 
 
 def test_restart(chat):
@@ -62,10 +66,6 @@ def test_atomic(chat, existing, failure, monkeypatch):
 
 
 def test_total_budget_expired_before_commit(chat, monkeypatch):
-    from ai_sales_agent import ports
-
-    from .fakes import Records
-
     now = [0.0]
     original = Records.save
 
@@ -80,3 +80,53 @@ def test_total_budget_expired_before_commit(chat, monkeypatch):
             chat.send(mid="retry")
     assert not chat.store.data
     assert chat.send(mid="retry").status == "collecting"
+
+
+@pytest.mark.parametrize(
+    "op,span", [("clear", "retire a quantidade"), ("ambiguous", "15 ou 25")]
+)
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_minimum_conflict_rolls_back_then_accepts_estimate(chat, op, span, answer):
+    chat.send(*facts)
+    assert chat.state.pending_question.kind == "minimum"
+    before = deepcopy(chat.records)
+    with pytest.raises(InvalidExtraction):
+        chat.send(
+            change("city", "Santos"),
+            change("quantity", None, op, span),
+            answer=answer,
+            mid="retry",
+        )
+    assert chat.records == before
+
+    estimate = 25 if answer == "yes" else 15
+    r = chat.send(change("quantity", estimate, "estimate"), answer=answer, mid="retry")
+    assert r.status == ("awaiting_confirmation" if answer == "yes" else "sales_offer")
+    assert r.lead.quantity.estimate == estimate
+    assert r.lead.quantity.minimum_answer is (answer == "yes")
+    assert r.lead.quantity.exact_count is None
+    assert r.lead.city == "Campinas"
+
+
+def test_expired_operation_skips_provider_and_allows_retry(chat, monkeypatch):
+    chat.send(*facts, change("quantity", 20))
+    before = deepcopy(chat.records)
+    clock = Mock(return_value=0)
+    sdk = Mock()
+    provider = Gemini(sdk, "test", timeout=10, clock=clock)
+    history = Records.history
+
+    def slow_history(self):
+        clock.return_value = chat.store.operation_timeout
+        return history(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ports, "monotonic", clock)
+        patch.setattr(Records, "history", slow_history)
+        with pytest.raises(Unavailable):
+            process_message(
+                chat.store, provider, chat.policy, chat.caller, chat.id, "retry", "sim"
+            )
+    sdk.models.generate_content.assert_not_called()
+    assert chat.records == before
+    assert chat.send(answer="yes", mid="retry").status == "confirmed"

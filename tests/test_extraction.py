@@ -1,6 +1,6 @@
 import pytest
 
-from ai_sales_agent.models import Context, validate_result
+from ai_sales_agent.models import Context, Prompt, validate_result
 
 
 def result(*changes, **extra):
@@ -89,3 +89,25 @@ def test_model_interprets_number_words_and_final_corrections():
 def test_classification_scope(bad):
     with pytest.raises(ValueError):
         validate_result(Context(text="x 15"), result(bad))
+
+
+@pytest.mark.parametrize("op", ["ambiguous", "clear"])
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_quantity_conflicts_with_minimum_evidence(op, answer):
+    change = count(None, op, "quantidade")
+    prompt = Prompt(kind="minimum", text="Pelo menos 20?", threshold=20)
+    ctx = Context(text="quantidade 20", prompt=prompt)
+    explicit = {"threshold": 20, "answer": answer == "yes", "evidence": "20"}
+    for evidence in ({"answer": answer}, {"minimum": explicit}):
+        with pytest.raises(ValueError, match="conflict"):
+            validate_result(ctx, result(change) | evidence)
+
+    for unrelated in (
+        Prompt(kind="review", text="Correto?"),
+        Prompt(kind="minimum", text="Pelo menos 30?", threshold=30),
+    ):
+        valid = validate_result(
+            Context(text=ctx.text, prompt=unrelated),
+            result(change) | {"answer": answer},
+        )
+        assert valid.changes[0].op == op

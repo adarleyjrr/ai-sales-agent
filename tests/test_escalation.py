@@ -52,3 +52,31 @@ def test_counters(chat):
     for _ in range(3):
         chat.send()
     assert not chat.records.requests and not chat.state.failed_attempts
+
+
+@pytest.mark.parametrize("initial_limit,active_limit", [(2, 2), (2, 3), (3, 2)])
+def test_quantity_clarification_uses_current_limit(chat, initial_limit, active_limit):
+    chat.policy.max_clarification_attempts = initial_limit
+    chat.send(*facts, change("quantity", 20))
+    dispute = chat.send(change("quantity", None, "ambiguous", "15 ou 25"))
+    assert dispute.reply == chat.policy.templates.clarify_quantity
+    assert not chat.state.failed_attempts
+
+    for attempt in range(1, active_limit):
+        result = chat.send(text="Ainda não sei")
+        assert chat.state.failed_attempts == {"quantity": attempt}
+        assert result.reply == chat.policy.templates.clarify_quantity
+        assert not chat.records.requests
+        if attempt == 1:
+            chat.policy.max_clarification_attempts = active_limit
+
+    result = chat.send(text="Ainda não sei", mid="limit")
+    assert chat.state.failed_attempts == {"quantity": active_limit}
+    assert result.lead.quantity.exact_count is None
+    assert result.status == "sales_requested" and result.reply is None
+    assert chat.state.pending_question is None
+    assert chat.send(mid="limit") == result
+    (request,) = chat.records.requests
+    assert request.reason == "clarification_limit"
+    assert request.flagged_fields == ["quantity"]
+    assert request.message_id == "limit"

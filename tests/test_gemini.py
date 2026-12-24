@@ -1,15 +1,18 @@
 import json
+from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
 
+from ai_sales_agent import ports
 from ai_sales_agent.adapters.gemini import Gemini
+from ai_sales_agent.intake import process_message
 from ai_sales_agent.models import Context
 from ai_sales_agent.ports import InvalidExtraction, Unavailable
 
-from .fakes import output
+from .fakes import change, facts, output
 
-VALID = json.dumps(output())
+VALID = json.dumps(output(minimum=None))
 
 
 def response(text=VALID, reason="STOP"):
@@ -37,12 +40,9 @@ def test_sdk():
     assert call.call_count == 1
     call.reset_mock()
     call.side_effect = [TimeoutError(), response()]
-    assert (
-        Gemini(sdk, "model", attempts=2, clock=lambda: now[0], sleep=sleep)
-        .extract(ctx)
-        .raw
-        == output()
-    )
+    assert Gemini(sdk, "model", attempts=2, clock=lambda: now[0], sleep=sleep).extract(
+        ctx
+    ).raw == output(minimum=None)
     cfg = call.call_args.kwargs["config"]
     assert (
         cfg.http_options.retry_options.attempts == 1
@@ -105,26 +105,22 @@ def test_total_deadline_releases_caller():
 @pytest.mark.parametrize(
     "payload",
     [
+        json.dumps(output(answer="yes")),
+        json.dumps(output(change("name", "Ana"), minimum=None)),
         VALID.replace('"answer": "none"', '"answer":"no","answer":"yes"'),
         VALID.replace(
             '"changes": []',
-            '"changes":[{"field":"city","field":"name","op":"set","value":"Ana","evidence":"Ana"}]',
+            '"changes":[{"field":"city","field":"name","op":"set","value":"Ana","evidence":"Ana","classification":null}]',
         ),
     ],
 )
-def test_duplicate_keys_rollback(chat, payload):
-    from copy import deepcopy
-
-    from ai_sales_agent.intake import process_message
-
-    from .fakes import change, facts
-
+def test_invalid_payload_rollback(chat, payload):
     chat.send(*facts, change("quantity", 20))
     before = deepcopy(chat.records)
     sdk = Mock()
     sdk.models.generate_content.side_effect = [
         response(payload),
-        response(json.dumps(output(answer="yes"))),
+        response(json.dumps(output(answer="yes", minimum=None))),
     ]
 
     def send():
@@ -142,3 +138,46 @@ def test_duplicate_keys_rollback(chat, payload):
         send()
     assert chat.records == before
     assert send().status == "confirmed"
+
+
+def test_explicit_nulls_are_valid():
+    sdk = Mock()
+    raw = output(change("city", "Santos") | {"classification": None}, minimum=None)
+    sdk.models.generate_content.return_value = response(json.dumps(raw))
+    assert Gemini(sdk, "test").extract(Context(text="Santos")).raw == raw
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        output(),
+        output(change("quantity", 20), minimum=None),
+        output(minimum=None, status="confirmed"),
+        output(change("quantity", 20) | {"classification": "invalid"}, minimum=None),
+        output(minimum={"threshold": 20, "answer": True}),
+    ],
+)
+def test_gemini_rejects_schema_violations_before_returning(payload):
+    sdk = Mock()
+    sdk.models.generate_content.return_value = response(json.dumps(payload))
+    with pytest.raises(InvalidExtraction):
+        Gemini(sdk, "test").extract(Context(text="20"))
+
+
+@pytest.mark.parametrize("elapsed, timeout_ms", [(6, 10_000), (14, 6_000)])
+def test_extraction_uses_smaller_of_its_limit_and_remaining_operation(
+    chat, monkeypatch, elapsed, timeout_ms
+):
+    clock = Mock(return_value=0)
+    monkeypatch.setattr(ports, "monotonic", clock)
+    sdk = Mock()
+    sdk.models.generate_content.return_value = response()
+    provider = Gemini(sdk, "test", timeout=10, clock=clock)
+    chat.store.operation_timeout = 20
+    with ports.operation(chat.store, chat.id, chat.caller):
+        clock.return_value = elapsed
+        provider.extract(Context(text="oi"))
+    sdk.models.generate_content.assert_called_once()
+    options = sdk.models.generate_content.call_args.kwargs["config"].http_options
+    assert options.timeout == timeout_ms
+    assert options.retry_options.attempts == 1

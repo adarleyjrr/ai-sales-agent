@@ -74,6 +74,15 @@ def context(
     )
 
 
+def ask_correction(s: Conversation) -> str:
+    s.lead.pending_review = None
+    s.status = "collecting"
+    s.pending_question = Prompt(
+        kind="correction", text=s.policy_snapshot.templates.correction
+    )
+    return s.pending_question.text
+
+
 def decide(s: Conversation, x: Extraction, mid: str) -> str | None:
     p = s.policy_snapshot
     previous = s.pending_question
@@ -88,17 +97,13 @@ def decide(s: Conversation, x: Extraction, mid: str) -> str | None:
         and review.lead_revision == s.revision
         and review.policy_version == p.version
         and not needed
+        and (x.intent == "approve_summary" or x.answer == "yes")
     ):
-        if x.intent == "approve_summary" or x.answer == "yes":
-            s.lead.confirmed_review = ConfirmedReview(
-                snapshot=review, approving_message_id=mid
-            )
-            s.status = "confirmed"
-            return p.templates.confirmed
-        if x.intent == "reject_summary" or x.answer == "no":
-            s.status = "collecting"
-            s.pending_question = Prompt(kind="correction", text=p.templates.correction)
-            return s.pending_question.text
+        s.lead.confirmed_review = ConfirmedReview(
+            snapshot=review, approving_message_id=mid
+        )
+        s.status = "confirmed"
+        return p.templates.confirmed
     if needed:
         s.status = "collecting"
         ambiguous = disputes(s)
@@ -158,18 +163,22 @@ def advance(
         return None, None
     if clarification_failed(s, x):
         return None, escalate(s, mid, "clarification_limit")
-    if choosing and (x.changes or x.minimum):
+    edited = bool(x.changes or x.minimum)
+    if (
+        s.pending_question
+        and s.pending_question.kind == "review"
+        and not edited
+        and (x.intent == "reject_summary" or x.answer == "no")
+    ):
+        correction = ask_correction(s)
+        if not x.questions:
+            return correction, None
+    if choosing and edited:
         s.interrupted_question = None
     if x.questions or (choosing and x.intent != "continue_intake"):
         if not choosing:
             previous = s.pending_question
-            if (
-                previous
-                and previous.kind == "review"
-                and (x.intent == "reject_summary" or x.answer == "no")
-            ):
-                previous = Prompt(kind="correction", text=p.templates.correction)
-            if previous and previous.kind == "correction" and (x.changes or x.minimum):
+            if previous and previous.kind == "correction" and edited:
                 previous = None
             s.interrupted_question = previous
         s.lead.pending_review = None
@@ -182,9 +191,7 @@ def advance(
         interrupted = s.interrupted_question
         s.interrupted_question = None
         if interrupted and interrupted.kind == "correction":
-            s.status = "collecting"
-            s.pending_question = interrupted
-            return interrupted.text, None
+            return ask_correction(s), None
         s.pending_question = None
     if eligibility(s) == "below":
         s.lead.pending_review = None

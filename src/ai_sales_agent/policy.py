@@ -156,16 +156,7 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
             )
 
     q = s.lead.quantity
-    prompt = s.pending_question
-    answer = x.minimum.answer if x.minimum else None
-    if (
-        prompt
-        and prompt.kind == "minimum"
-        and prompt.threshold == s.policy_snapshot.minimum_quantity
-        and x.answer != "none"
-        and not any(c.field == "quantity" and c.op != "estimate" for c in x.changes)
-    ):
-        answer = x.answer == "yes"
+    answer = x.minimum_answer(s.pending_question, s.policy_snapshot.minimum_quantity)
     if (
         x.minimum
         and q.exact_count is not None

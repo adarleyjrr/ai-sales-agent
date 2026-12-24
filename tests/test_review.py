@@ -1,5 +1,7 @@
 import pytest
 
+from ai_sales_agent.policy import Templates
+
 from .fakes import change, facts
 
 
@@ -92,3 +94,57 @@ def test_interrupted_correction(chat, already_rejected):
     assert "corrigir" in chat.send(intent="continue_intake").reply
     assert chat.send(answer="yes").status == "awaiting_confirmation"
     assert chat.send(answer="yes").status == "confirmed"
+
+
+@pytest.mark.parametrize("rejection", [{"answer": "no"}, {"intent": "reject_summary"}])
+def test_rejection_after_policy_change(chat, rejection):
+    chat.send(*facts, change("quantity", 20))
+    chat.policy.max_clarification_attempts = 3
+    rejected = chat.send(**rejection)
+    assert rejected.status == "collecting"
+    assert rejected.reply == chat.policy.templates.correction
+    assert chat.state.lead.pending_review is None
+    assert chat.state.pending_question.kind == "correction"
+
+    assert chat.send(answer="yes").status == "awaiting_confirmation"
+    fresh = chat.state.lead.pending_review
+    assert fresh is not None
+    assert fresh.presenting_turn == 3 and fresh.policy_version == chat.policy.version
+    assert chat.send(answer="yes").status == "confirmed"
+    assert chat.state.lead.confirmed_review.snapshot == fresh
+
+
+def test_policy_change_blocks_stale_approval(chat):
+    chat.send(*facts, change("quantity", 20))
+    chat.policy.max_clarification_attempts = 3
+    assert chat.send(answer="yes").status == "awaiting_confirmation"
+    assert chat.state.lead.pending_review.presenting_turn == 2
+    assert chat.send(intent="approve_summary").status == "confirmed"
+
+
+def test_interrupted_correction_uses_current_wording_but_replays_original(chat):
+    chat.send(*facts, change("quantity", 20))
+    original = chat.send(answer="no", mid="reject")
+    assert original.reply == chat.policy.templates.correction
+    assert chat.send(questions=["Tem azul?"]).status == "product_choice"
+
+    chat.policy.templates = Templates(correction="Qual informação deseja alterar?")
+    resumed = chat.send(intent="continue_intake", mid="continue")
+    assert resumed.status == "collecting"
+    assert resumed.reply == chat.policy.templates.correction
+    assert chat.state.pending_question.kind == "correction"
+    assert chat.state.pending_question.text == resumed.reply
+    assert chat.state.interrupted_question is None
+    assert chat.send(mid="reject") == original
+    assert chat.send(mid="continue") == resumed
+    assert chat.state.pending_question.text == resumed.reply
+    assert chat.send(answer="yes").status == "awaiting_confirmation"
+
+
+def test_rejection_after_minimum_change_allows_correction_before_offer(chat):
+    chat.send(*facts, change("quantity", 20))
+    chat.policy.minimum_quantity = 30
+    rejected = chat.send(answer="no")
+    assert rejected.reply == chat.policy.templates.correction
+    assert chat.state.lead.pending_review is None
+    assert chat.send(change("quantity", 30)).status == "awaiting_confirmation"

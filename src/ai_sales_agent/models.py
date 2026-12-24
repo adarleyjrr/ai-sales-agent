@@ -174,6 +174,20 @@ class Extraction(Model):
     questions: list[Text]
     minimum: Minimum | None = None
 
+    def minimum_answer(self, prompt: Prompt | None, threshold: int) -> bool | None:
+        explicit = self.minimum.answer if self.minimum else None
+        if (
+            prompt
+            and prompt.kind == "minimum"
+            and prompt.threshold == threshold
+            and self.answer != "none"
+        ):
+            answer = self.answer == "yes"
+            if explicit is not None and explicit != answer:
+                raise ValueError("conflict")
+            return answer
+        return explicit
+
 
 def numeric_format(span: str, n: int) -> bool:
     # Only compare a literal digit token. Interpretation of prose belongs to the model.
@@ -194,16 +208,7 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
         raise ValueError("question")
     if (x.answer, x.intent) in {("yes", "reject_summary"), ("no", "approve_summary")}:
         raise ValueError("conflict")
-    answer = m.answer if m else None
-    if (
-        ctx.prompt
-        and ctx.prompt.kind == "minimum"
-        and ctx.prompt.threshold == ctx.threshold
-        and x.answer != "none"
-    ):
-        if m and m.answer != (x.answer == "yes"):
-            raise ValueError("conflict")
-        answer = x.answer == "yes"
+    answer = x.minimum_answer(ctx.prompt, ctx.threshold)
     for c in x.changes:
         if c.field in seen or c.evidence not in ctx.text:
             raise ValueError("evidence")
@@ -216,7 +221,7 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
             if c.op != "set" or c.classification not in allowed.get(c.field, set()):
                 raise ValueError("classification")
         if c.op in ("clear", "ambiguous"):
-            if c.value is not None or (c.field == "quantity" and m):
+            if c.value is not None or (c.field == "quantity" and answer is not None):
                 raise ValueError("conflict")
         elif c.field == "quantity":
             if (
