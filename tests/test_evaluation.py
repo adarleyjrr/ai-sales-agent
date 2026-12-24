@@ -1,31 +1,48 @@
 import json
 
+import pytest
+
 from ai_sales_agent.ports import Unavailable
 from evals.runner import cases, run
 
 from .fakes import Script, change, output
 
 
+def scripted(c):
+    changes = [
+        change(
+            k,
+            v,
+            c.get("ops", {}).get(k)
+            or (
+                "ambiguous"
+                if v is None
+                else "estimate"
+                if k in c["uncertain"]
+                else None
+            ),
+            c["text"] if k == "quantity" or v is None else None,
+        )
+        | {"classification": c.get("classifications", {}).get(k)}
+        for k, v in c["expected"].items()
+    ]
+    signals = {k: c[k] for k in ("answer", "intent", "questions") if k in c}
+    if "minimum" in c:
+        signals["minimum"] = c["minimum"] | {"evidence": c["text"]}
+    return output(*changes, **signals)
+
+
 class Fixture(Script):
+    def __init__(self, **overrides):
+        super().__init__()
+        self.overrides = overrides
+
     def extract(self, context):
         c = next(c for c in cases if c["text"] == context.text)
         assert c["context"] == context.facts
-        self.raw = output(
-            *(
-                change(
-                    k,
-                    v,
-                    "ambiguous"
-                    if v is None
-                    else "estimate"
-                    if k in c["uncertain"]
-                    else None,
-                    context.text if k == "quantity" else None,
-                )
-                | {"classification": c.get("classifications", {}).get(k)}
-                for k, v in c["expected"].items()
-            )
-        )
+        prompt = context.prompt and context.prompt.model_dump(exclude_none=True)
+        assert prompt == c.get("prompt")
+        self.raw = self.overrides.get(c["id"], scripted(c))
         return super().extract(context)
 
 
@@ -47,6 +64,59 @@ def test_results():
     failed = run(bad, "test", "v1")
     assert "private" not in json.dumps(failed) and not failed["complete"]
     assert run(Fixture(), "other", "v1", good)["baseline"] == "pending"
+
+
+PHONE = "Retire meu telefone do cadastro"
+QUESTION = "O tecido dos uniformes é antialérgico?"
+
+
+@pytest.mark.parametrize(
+    "id, raw, mismatch, unsupported",
+    [
+        (
+            "approve-summary",
+            output(answer="no", intent="reject_summary"),
+            {"signal": ["answer", "intent"]},
+            [],
+        ),
+        ("approve-summary", output(), {"signal": ["answer", "intent"]}, []),
+        (
+            "reject-summary",
+            output(answer="yes", intent="approve_summary"),
+            {"signal": ["answer", "intent"]},
+            [],
+        ),
+        ("minimum-yes", output(), {"signal": ["answer"]}, []),
+        (
+            "phone-withdrawal",
+            output(change("phone", None, "ambiguous", PHONE)),
+            {"operation": ["phone"], "uncertainty": ["phone"]},
+            [],
+        ),
+        ("phone-withdrawal", output(), {"missing": ["phone"]}, []),
+        ("request-person", output(), {"signal": ["intent"]}, []),
+        ("product-question", output(), {"signal": ["questions"]}, []),
+        (
+            "product-question",
+            output(questions=["O tecido"]),
+            {"signal": ["questions"]},
+            [],
+        ),
+        (
+            "product-question",
+            output(questions=[QUESTION], intent="request_person"),
+            {"signal": ["intent"], "unexpected": ["intent"]},
+            ["intent"],
+        ),
+    ],
+)
+def test_conversational_discrepancies(id, raw, mismatch, unsupported):
+    report = run(Fixture(**{id: raw}), "test", "v1")
+    assert report["complete"] and report["passed"] == len(cases) - 1
+    (row,) = [r for r in report["cases"] if not r["passed"]]
+    assert row["id"] == id and "error" not in row
+    assert row["mismatch"] == mismatch and row["unsupported"] == unsupported
+    assert QUESTION not in json.dumps(report)
 
 
 def test_versions(monkeypatch):

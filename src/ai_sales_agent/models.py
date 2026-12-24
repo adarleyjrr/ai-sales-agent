@@ -164,6 +164,12 @@ class Minimum(Model):
     answer: bool
     evidence: Text
 
+    def settles(self, required: int) -> bool | None:
+        """Return the minimum answer this bound implies, if it implies one."""
+        if self.answer:
+            return True if self.threshold >= required else None
+        return False if self.threshold <= required else None
+
 
 class Extraction(Model):
     changes: list[Change]
@@ -175,7 +181,7 @@ class Extraction(Model):
     minimum: Minimum | None = None
 
     def minimum_answer(self, prompt: Prompt | None, threshold: int) -> bool | None:
-        explicit = self.minimum.answer if self.minimum else None
+        explicit = self.minimum.settles(threshold) if self.minimum else None
         if (
             prompt
             and prompt.kind == "minimum"
@@ -199,9 +205,7 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
     seen = set()
     m = x.minimum
     if m and (
-        m.threshold != ctx.threshold
-        or m.evidence not in ctx.text
-        or not numeric_format(m.evidence, m.threshold)
+        m.evidence not in ctx.text or not numeric_format(m.evidence, m.threshold)
     ):
         raise ValueError("minimum")
     if any(q not in ctx.text for q in x.questions):
@@ -230,10 +234,9 @@ def validate_result(ctx: Context, raw: object) -> Extraction:
                 or not numeric_format(c.evidence, c.value)
             ):
                 raise ValueError("count")
-            if (
-                c.op == "exact"
-                and answer is not None
-                and (c.value >= ctx.threshold) != answer
+            if c.op == "exact" and (
+                (answer is not None and (c.value >= ctx.threshold) != answer)
+                or (m and (c.value >= m.threshold) != m.answer)
             ):
                 raise ValueError("conflict")
         elif c.op != "set" or not isinstance(c.value, str) or c.value not in c.evidence:

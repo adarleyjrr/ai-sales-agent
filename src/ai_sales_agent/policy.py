@@ -115,19 +115,27 @@ class QualificationPolicy(Model):
 def apply_changes(s: "Conversation", x: "Extraction", mid: str):
     from .models import Fact, Quantity
 
+    def resolve(field: FieldName):
+        if field in s.unresolved_fields:
+            s.unresolved_fields.remove(field)
+        s.failed_attempts.pop(field, None)
+
+    disputed = any(c.field == "quantity" and c.op == "ambiguous" for c in x.changes)
+    if x.minimum and not disputed:
+        # A stated bound replaces all earlier quantity evidence. A count from the
+        # same message is applied below.
+        s.revision += 1
+        resolve("quantity")
+        s.lead.quantity = Quantity()
+
     for c in x.changes:
         s.revision += 1
         if c.op == "ambiguous":
             if c.field not in s.unresolved_fields:
                 s.unresolved_fields.append(c.field)
             continue
-        if c.field in s.unresolved_fields:
-            s.unresolved_fields.remove(c.field)
-            if c.field == "quantity":
-                s.lead.quantity = Quantity()
-        s.failed_attempts.pop(c.field, None)
+        resolve(c.field)
         if c.field == "quantity":
-            old = s.lead.quantity
             if not isinstance(c.value, int):
                 s.lead.quantity = Quantity()
             elif c.op == "exact":
@@ -135,18 +143,9 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
                     exact_count=c.value, evidence={"exact_count": [mid]}
                 )
             else:
-                estimate = Quantity(estimate=c.value, evidence={"estimate": [mid]})
-                if old.threshold == s.policy_snapshot.minimum_quantity:
-                    estimate = Quantity(
-                        estimate=c.value,
-                        minimum_answer=old.minimum_answer,
-                        threshold=old.threshold,
-                        evidence={
-                            "estimate": [mid],
-                            "minimum_answer": old.evidence["minimum_answer"],
-                        },
-                    )
-                s.lead.quantity = estimate
+                s.lead.quantity = Quantity(
+                    estimate=c.value, evidence={"estimate": [mid]}
+                )
         else:
             setattr(
                 s.lead,
@@ -156,19 +155,9 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
                 else None,
             )
 
-    q = s.lead.quantity
     answer = x.minimum_answer(s.pending_question, s.policy_snapshot.minimum_quantity)
-    if (
-        x.minimum
-        and q.exact_count is not None
-        and (q.exact_count >= x.minimum.threshold) != answer
-    ):
-        q = Quantity()
     if answer is not None:
-        if "quantity" in s.unresolved_fields:
-            s.unresolved_fields.remove("quantity")
-            s.failed_attempts.pop("quantity", None)
-            q = Quantity()
+        q = s.lead.quantity
         s.revision += 1
         s.lead.quantity = Quantity(
             exact_count=q.exact_count,

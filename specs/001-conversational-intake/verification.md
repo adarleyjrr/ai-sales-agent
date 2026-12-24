@@ -118,3 +118,34 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 | 3 | 12/12 | None | 14,442 | 9,156 | 1,113 |
 
 Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as regressions against the previous complete baseline. Usage excludes those cases. All returned extractions matched expectations. Run 3 had zero discrepancies, unsupported assumptions or regressions. The cases do not exercise a changed minimum, so T088 has controlled evidence only.
+
+## Phase 12 implementation checks, 2026-12-24
+
+- T089 (SC-006, FR-010) let evaluation cases supply a pending prompt and compared answers, intents, questions, bounds and explicitly expected change operations. Six conversational cases joined the original 12. Ten scripted discrepancies were each reported under the correct case and category without message text.
+- T090 (SC-003, SC-005) used a minimum of 20. “Pelo menos 50” met it, “menos de 10” fell below it and “pelo menos 10” or “menos de 50” kept the other facts and asked the minimum question. This held with no earlier quantity, after an exact 30 and after a dispute. Bounds contradicting a count or a direct answer in the same message were rejected without changing records. An unsettled bound repeated alongside “15 ou 25” kept the dispute and still escalated at the clarification limit.
+- T091 (SC-002, SC-003) replaced all earlier quantity evidence on a new count or bound. After 30, “pelo menos 50” left no count in the summary, which shows the acknowledged minimum of 20. A yes followed by an estimate of 10 returned to the minimum question and could not be approved. A declined offer followed by an estimate of 100 resumed with the minimum question and no new offer or request. A count and bound from one message stayed together, and a direct yes after an estimate kept both.
+- The T090 and T091 tests failed before the fixes in the expected places. Python 3.12 passed `make format` and `make check` with 231 offline tests. Extraction and storage were simulated. `make setup` was not rerun because dependencies did not change. The PostgreSQL integration suite and live HTTP restart smoke test were not repeated.
+
+### Live Gemini evaluation (SC-006)
+
+`make eval` used Gemini 3.1 Flash Lite and schema prefix `ec0f4ce26460`. The configuration prefix was `091ddaac3f77` at 20 seconds and six attempts per case and `b86e326aa1c1` at 60 seconds and 12. Runtime defaults remain one attempt and 10 seconds. The 18-case suite (`7ada6b932ad1`) covers T089. The 19-case suite (`49251b41336a`) adds “pelo menos 50”. “Draft” is an earlier wording of `intake-8` that was replaced before commit.
+
+| Run | Prompt | Limit | Passed | Unavailable | Discrepancies | Total ms | Reported input tokens | Reported output tokens |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | intake-7 | 20 s | 15/18 | 0 | minimum-yes, phone-withdrawal, request-person | 18,169 | 14,070 | 1,290 |
+| 2 | intake-7 | 20 s | 12/18 | 3 | minimum-yes, phone-withdrawal, request-person | 53,988 | 11,782 | 1,075 |
+| 3 | intake-8 draft | 20 s | 16/19 | 1 | other-context, phone-withdrawal | 33,446 | 17,044 | 1,328 |
+| 4 | intake-8 draft | 20 s | 17/19 | 1 | phone-withdrawal | 38,487 | 17,047 | 1,490 |
+| 5 | intake-8 draft | 20 s | 16/19 | 3 | None | 40,284 | 15,136 | 1,235 |
+| 6 | intake-8 | 20 s | 17/19 | 2 | None | 26,599 | 17,391 | 1,094 |
+| 7 | intake-8 | 20 s | 13/19 | 6 | None | 43,964 | 13,178 | 1,098 |
+| 8 | intake-8 | 20 s | 18/19 | 1 | None | 18,107 | 18,358 | 1,336 |
+| 9 | intake-8 | 20 s | 11/19 | 8 | None | 57,102 | 11,372 | 773 |
+| 10 | intake-8 | 60 s | 18/19 | 1 | None | 78,304 | 18,393 | 1,297 |
+| 11 | intake-8 | 60 s | 19/19 | 0 | None | 38,884 | 19,394 | 1,361 |
+
+- With `intake-7`, “Sim” to the minimum question added an unstated bound, a phone withdrawal was also marked as a summary rejection and a request for a person was returned with an invalid question, so the message would have failed with 502. Separate probes returned “pelo menos 50” as a bound plus an exact 50. The `intake-8` prompt addresses all four.
+- In run 3, other-context got a wrong product classification. It did not recur in later runs where the case was available.
+- Run 11 is the first complete run and the new baseline. No regression comparison was possible because the suite changed. Unavailable cases have no usage and provide no evidence. Runs 5–10 were incomplete.
+- Provider availability remains a risk. One case in run 11 took longer than the 10-second runtime default.
+- Separate probes answering the minimum question with “menos de 10” and “pelo menos 10” returned only the bound and, for “menos de 10”, a direct no. One of six probes was unavailable. The suite does not include these two replies.

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from time import monotonic
 
-from ai_sales_agent.models import Context, Extraction, validate_result
+from ai_sales_agent.models import Context, Extraction, Prompt, validate_result
 from ai_sales_agent.ports import Extractor, InvalidExtraction, Unavailable
 
 source = Path(__file__).with_name("cases.json").read_bytes()
@@ -16,20 +16,29 @@ def compare(case, x: Extraction):
     uncertain = {c.field for c in x.changes if c.op in ("estimate", "ambiguous")}
     expected = case["expected"]
     extra = set(actual) - expected.keys()
-    if x.minimum:
-        extra.add("minimum")
-    if x.intent != "none":
-        extra.add("intent")
-    if x.answer != "none":
-        extra.add("answer")
-    if x.questions:
-        extra.add("questions")
+    # Compare each signal with the case, treating an omitted expectation as absent.
+    signals = {
+        "answer": (x.answer, case.get("answer", "none"), "none"),
+        "intent": (x.intent, case.get("intent", "none"), "none"),
+        "questions": (sorted(x.questions), sorted(case.get("questions", [])), []),
+        "minimum": (
+            x.minimum and x.minimum.model_dump(exclude={"evidence"}),
+            case.get("minimum"),
+            None,
+        ),
+    }
+    extra |= {
+        k
+        for k, (got, want, absent) in signals.items()
+        if got != absent and want == absent
+    }
     fields = set(actual) | extra
     if any(c.op == "exact" for c in x.changes):
         fields.add("exact_count")
     unsupported = sorted((fields & set(case["forbidden"])) | extra)
     labels = {c.field: c.classification for c in x.changes if c.classification}
     wanted = case.get("classifications", {})
+    ops = {c.field: c.op for c in x.changes}
     differences = {
         "classification": sorted(
             k for k in labels.keys() | wanted.keys() if labels.get(k) != wanted.get(k)
@@ -39,6 +48,10 @@ def compare(case, x: Extraction):
         "value": sorted(
             k for k in actual.keys() & expected.keys() if actual[k] != expected[k]
         ),
+        "operation": sorted(
+            k for k, op in case.get("ops", {}).items() if k in ops and ops[k] != op
+        ),
+        "signal": sorted(k for k, (got, want, _) in signals.items() if got != want),
         "uncertainty": sorted(uncertain.symmetric_difference(case["uncertain"])),
     }
     return {k: v for k, v in differences.items() if v}, unsupported
@@ -55,7 +68,12 @@ def run(
 ):
     rows = []
     for case in cases:
-        ctx = Context(text=case["text"], facts=case["context"])
+        prompt_case = case.get("prompt")
+        ctx = Context(
+            text=case["text"],
+            facts=case["context"],
+            prompt=Prompt.model_validate(prompt_case) if prompt_case else None,
+        )
         start = monotonic()
         row = {
             "id": case["id"],
