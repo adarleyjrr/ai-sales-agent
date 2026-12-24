@@ -1,4 +1,7 @@
+import pytest
+
 from ai_sales_agent.policy import QualificationPolicy
+from ai_sales_agent.ports import InvalidExtraction
 
 from .fakes import change, facts
 
@@ -93,3 +96,75 @@ def test_estimate_preserves_minimum(chat):
         }
         assert r.status == ("collecting" if exact else "awaiting_confirmation")
     assert chat.send(q(19)).lead.quantity.threshold is None
+
+
+@pytest.mark.parametrize("together", [True, False])
+@pytest.mark.parametrize("exact", [True, False])
+def test_independent_minimum_with_count_then_estimate(chat, together, exact):
+    chat.policy.require_exact_quantity = exact
+    chat.send(*facts)
+    if not together:
+        chat.send(q(25), mid="count")
+    result = chat.send(
+        *([q(25)] if together else []),
+        text="25, pelo menos 20" if together else "pelo menos 20",
+        minimum={"threshold": 20, "answer": True, "evidence": "pelo menos 20"},
+        mid="ack",
+    )
+    assert result.lead.quantity.exact_count == 25
+    assert (
+        result.lead.quantity.minimum_answer is True
+        and result.lead.quantity.threshold == 20
+    )
+    assert chat.state.lead.quantity.evidence == {
+        "exact_count": ["ack" if together else "count"],
+        "minimum_answer": ["ack"],
+    }
+    estimate = chat.send(change("quantity", 30, "estimate"), mid="estimate")
+    assert estimate.lead.quantity.exact_count is None
+    assert (
+        estimate.lead.quantity.estimate == 30
+        and estimate.lead.quantity.minimum_answer is True
+    )
+    assert chat.state.lead.quantity.evidence == {
+        "estimate": ["estimate"],
+        "minimum_answer": ["ack"],
+    }
+    assert estimate.status == ("collecting" if exact else "awaiting_confirmation")
+
+
+@pytest.mark.parametrize("action", ["threshold", "replacement", "withdrawal"])
+def test_retire_old_acknowledgment(chat, action):
+    chat.send(*facts)
+    chat.send(q(25), answer="yes", mid="both")
+    assert chat.state.lead.quantity.evidence == {
+        "exact_count": ["both"],
+        "minimum_answer": ["both"],
+    }
+    if action == "threshold":
+        chat.policy.minimum_quantity = 30
+        result = chat.send(answer="yes")
+        assert result.status == "sales_offer" and result.lead.quantity.exact_count == 25
+        assert chat.state.lead.quantity.evidence == {"exact_count": ["both"]}
+    elif action == "replacement":
+        result = chat.send(q(26), mid="new")
+        assert chat.state.lead.quantity.evidence == {"exact_count": ["new"]}
+    else:
+        result = chat.send(change("quantity", None, "clear", "sem quantidade"))
+        assert not chat.state.lead.quantity.evidence
+    assert (
+        result.lead.quantity.minimum_answer is None
+        and result.lead.quantity.threshold is None
+    )
+
+
+def test_conflicting_count_and_acknowledgment_are_atomic(chat):
+    chat.send(*facts, q(25))
+    before = chat.records
+    with pytest.raises(InvalidExtraction):
+        chat.send(
+            q(25),
+            text="25, menos de 20",
+            minimum={"threshold": 20, "answer": False, "evidence": "menos de 20"},
+        )
+    assert chat.records == before

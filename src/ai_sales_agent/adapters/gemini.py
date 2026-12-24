@@ -3,11 +3,12 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Literal
 
-import httpx
+import httpx2
 from google import genai
 from google.genai import types
+from pydantic import BaseModel, Field, model_validator
 
 from ..models import Context, Extraction
 from ..policy import FIELDS
@@ -97,6 +98,41 @@ def unique_object(pairs):
     return result
 
 
+class TextPart(BaseModel, extra="forbid", strict=True):
+    text: str
+    thought: Literal[False] = False
+    thought_signature: bytes | None = None
+
+
+class TextContent(BaseModel):
+    role: Literal["model"] = "model"
+    parts: list[TextPart] = Field(min_length=1)
+
+
+class FinishedCandidate(BaseModel):
+    finish_reason: Literal["STOP"]
+    content: TextContent
+
+
+class GeminiResponse(BaseModel):
+    candidates: list[FinishedCandidate] = Field(min_length=1, max_length=1)
+    prompt_feedback: types.GenerateContentResponsePromptFeedback | None = None
+    usage_metadata: types.GenerateContentResponseUsageMetadata | None = None
+    automatic_function_calling_history: list[types.Content] | None = Field(
+        default=None, max_length=0
+    )
+
+    @model_validator(mode="after")
+    def check_feedback(self):
+        if self.prompt_feedback and self.prompt_feedback.block_reason:
+            raise ValueError("blocked prompt")
+        return self
+
+    @property
+    def text(self) -> str:
+        return "".join(part.text for part in self.candidates[0].content.parts)
+
+
 def parse_response(text: str) -> dict:
     raw = json.loads(text, object_pairs_hook=unique_object)
     result = Extraction.model_validate(raw)
@@ -153,7 +189,14 @@ class Gemini:
 
     @classmethod
     def live(cls, key: str, model: str, timeout: int, attempts: int):
-        for name in ("google_genai", "google.genai", "httpx", "httpx2", "httpcore"):
+        for name in (
+            "google_genai",
+            "google.genai",
+            "httpx",
+            "httpx2",
+            "httpcore",
+            "httpcore2",
+        ):
             logger = logging.getLogger(name)
             logger.addHandler(logging.NullHandler())
             logger.propagate = False
@@ -196,7 +239,13 @@ class Gemini:
             except Exception as error:  # noqa: BLE001 - isolate all SDK errors at the boundary
                 future.cancel()
                 transient = isinstance(
-                    error, (TimeoutError, httpx.TransportError)
+                    error,
+                    (
+                        TimeoutError,
+                        httpx2.TimeoutException,
+                        httpx2.NetworkError,
+                        httpx2.RemoteProtocolError,
+                    ),
                 ) or getattr(error, "code", None) in (408, 429, 500, 502, 503, 504)
                 delay = min(1, 0.2 * 2 ** min(attempt, 3))
                 if (
@@ -210,16 +259,13 @@ class Gemini:
             if self.clock() >= deadline:
                 break
             try:
-                if (
-                    not r.candidates
-                    or len(r.candidates) != 1
-                    or r.candidates[0].finish_reason != "STOP"
-                    or (r.prompt_feedback and r.prompt_feedback.block_reason)
-                ):
-                    raise InvalidExtraction
-                usage = r.usage_metadata
+                # The SDK's .text accessor silently skips non-text parts.
+                response = GeminiResponse.model_validate(
+                    r.model_dump(exclude_none=True, exclude={"sdk_http_response"})
+                )
+                usage = response.usage_metadata
                 return Completion(
-                    raw=parse_response(r.text),
+                    raw=parse_response(response.text),
                     input_tokens=usage.prompt_token_count if usage else None,
                     output_tokens=usage.candidates_token_count if usage else None,
                 )

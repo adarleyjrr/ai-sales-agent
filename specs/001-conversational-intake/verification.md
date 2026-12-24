@@ -56,3 +56,25 @@ Confirm required fields, threshold, exactness, below-minimum action and clarific
 - T066–T067 (SC-004, SC-005) used a controlled clock and stub SDK. With a 20-second operation and 10-second extraction limit, 6 and 14 seconds of prior work left 10 and 6 seconds for extraction. Expiry skipped the provider, rolled back and allowed retry. Quantity disputes escalated silently once at the active limit, including increases and decreases during clarification.
 - Python 3.12.4 passed `make setup`, `make format` and `make check` with 133 offline tests. All five integration tests passed on temporary local PostgreSQL 16.2 under the application role with scripted extraction. The earlier live HTTP restart smoke test was not repeated. No shared database changes or deployment.
 - Live `make eval` used Gemini 3.1 Flash Lite, schema prefix `ec0f4ce26460` and configuration prefix `091ddaac3f77` with up to six attempts and 20 seconds per case. Runtime defaults are unchanged. Prompt `intake-6` passed 11/12 and regressed on `number-words` by adding an unsupported product. Prompt `intake-7` added a quantity-only example. Its first run was incomplete because `uniforms` and `number-words` were unavailable. Both subsequent runs passed 12/12 with no discrepancies, unsupported assumptions or regressions. The final comparison took 17,004 ms across all cases and reported 9,156 input and 1,159 candidate tokens (SC-006).
+
+## Phase 9 implementation checks, 2026-12-24
+
+- T068, T071 and T075 (SC-001, SC-002) preserved literal question marks in a synthetic email across review, confirmation and sales requests. Disputed deadlines appeared as uncertain in fresh reviews and confirmed snapshots. Requests flagged each unresolved field once. Resolution and withdrawal cleared the flag and the uncertainty wording.
+- T069–T070 (SC-003, SC-004) retained independent minimum evidence with an exact count and a later estimate. Changing the threshold retired the acknowledgment and preserved the count. A revised 18 at a minimum of 20 honored either answer to the pending offer. Replays created no duplicate requests.
+- T073 and T076 (SC-004) verified that a second unsuccessful city clarification escalated silently even when the count dropped to 19. Authorized resume resolved the original request, preserved the dispute and allowed exactly two new failed attempts before one further escalation.
+- T072 and T074 (SC-005) exercised the pinned SDK with simulated calls. A read timeout retried within budget and an unsupported protocol stopped after one attempt. A STOP candidate combining approval JSON and a function call failed validation. The pending review and all records stayed unchanged and a text-only retry with the same ID confirmed it.
+- Python 3.12.4 passed `make setup`, `make format` and `make check` with 164 offline tests, including simulated forwarding and owner isolation (SC-007). Runtime imports passed in a fresh environment with the locked runtime dependencies alone. All five integration tests passed under the application role on temporary local PostgreSQL 16.2 with scripted extraction. The earlier live HTTP restart smoke test was not repeated. No shared database changes or deployment.
+
+### Live Gemini evaluation (SC-006)
+
+`make eval` used the 12 synthetic cases, Gemini 3.1 Flash Lite, prompt `intake-7` and schema prefix `ec0f4ce26460`. The 20-second runs allowed six attempts per case (configuration prefix `091ddaac3f77`). The 60-second run allowed 12 (`b86e326aa1c1`). These overrides applied only to evaluation. Runtime defaults remain one attempt and 10 seconds.
+
+| Run | Limit | Passed | Unavailable | Total ms | Reported input tokens | Reported output tokens |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | 20 s | 11/12 | other-context | 44,554 | 8,395 | 781 |
+| 2 | 20 s | 11/12 | destination | 28,147 | 8,392 | 842 |
+| 3 | 20 s | 9/12 | destination, unknown, restaurant | 81,849 | 6,874 | 890 |
+| 4 | 60 s | 10/12 | aprons, count-correction | 128,353 | 7,625 | 887 |
+| 5 | 20 s | 12/12 | None | 30,344 | 9,156 | 1,019 |
+
+Runs 1–4 were incomplete. The evaluator flagged unavailable cases as regressions against the last complete baseline. Usage was unavailable for those cases. All returned extractions matched expectations. Run 5 completed with zero discrepancies, unsupported assumptions or regressions.

@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from .models import Conversation, Prompt, PublicLead
 from .policy import FieldName, Templates, should_ask_use
 
@@ -41,11 +43,16 @@ def collect(s: Conversation, field: FieldName) -> Prompt:
     )
 
 
-def summary(lead: PublicLead, t: Templates) -> str:
+def summary(
+    lead: PublicLead, t: Templates, unresolved: Sequence[FieldName] = ()
+) -> str:
     parts = [
         t.fact.format(field=t.label(k), value=v)
         for k, v in lead.model_dump(exclude_none=True, exclude={"quantity"}).items()
     ]
+    parts.extend(
+        t.uncertain.format(field=t.label(k)) for k in unresolved if k != "quantity"
+    )
     if lead.quantity.exact_count is not None:
         parts.append(t.count.format(count=lead.quantity.exact_count))
     q = lead.quantity
@@ -55,4 +62,4 @@ def summary(lead: PublicLead, t: Templates) -> str:
         parts.append(
             (t.at_least if q.minimum_answer else t.below).format(minimum=q.threshold)
         )
-    return t.summary.format(details=", ".join(parts).replace("?", ""))
+    return t.summary.format(details=", ".join(parts))

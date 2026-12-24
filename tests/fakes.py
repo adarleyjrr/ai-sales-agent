@@ -145,5 +145,11 @@ class Chat:
             mid or str(self.n),
             text,
         )
-        assert not r.reply or r.reply.count("?") <= 1
+        literal_marks = 0
+        if r.status == "awaiting_confirmation":
+            facts_shown = r.lead.model_dump(exclude_none=True, exclude={"quantity"})
+            literal_marks = sum(value.count("?") for value in facts_shown.values())
+        assert not r.reply or r.reply.count("?") == literal_marks + (
+            r.status != "confirmed"
+        )
         return r

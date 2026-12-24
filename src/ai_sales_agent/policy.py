@@ -54,6 +54,7 @@ class Templates(Model):
     confirmed: str = "Resumo confirmado. Obrigado!"
     summary: str = "Resumo do pedido: {details}."
     fact: str = "{field}: {value}"
+    uncertain: str = "{field} a confirmar"
     count: str = "{count} peças"
     estimate: str = "estimativa de {count} peças"
     at_least: str = "pelo menos {minimum} peças"
@@ -163,15 +164,14 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
         and (q.exact_count >= x.minimum.threshold) != answer
     ):
         q = Quantity()
-    if answer is not None and (
-        q.exact_count is None or "quantity" in s.unresolved_fields
-    ):
+    if answer is not None:
         if "quantity" in s.unresolved_fields:
             s.unresolved_fields.remove("quantity")
             s.failed_attempts.pop("quantity", None)
             q = Quantity()
         s.revision += 1
         s.lead.quantity = Quantity(
+            exact_count=q.exact_count,
             estimate=q.estimate,
             minimum_answer=answer,
             threshold=s.policy_snapshot.minimum_quantity,
@@ -219,7 +219,6 @@ def clarification_failed(s: "Conversation", x: "Extraction") -> bool:
         and prompt.field
         and prompt.field in pending
         and not x.questions
-        and eligibility(s) != "below"
     ):
         key = prompt.field
         s.failed_attempts[key] = s.failed_attempts.get(key, 0) + 1

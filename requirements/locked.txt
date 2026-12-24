@@ -46,7 +46,9 @@ httpcore2==2.18.1 ; sys_platform != 'emscripten'
 httpx==0.28.1
     # via -r requirements/dev.txt
 httpx2==2.18.1
-    # via google-genai
+    # via
+    #   -r requirements/runtime.txt
+    #   google-genai
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
 idna==3.22

@@ -74,3 +74,30 @@ def test_pause_policy_refresh(chat, direct):
         assert chat.send(intent="request_person").status == "sales_requested"
     else:
         assert chat.send(change("quantity", 30)).status == "awaiting_confirmation"
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_offer_answer_with_revised_below_minimum_count(chat, answer):
+    chat.send(*facts, change("quantity", 19))
+    result = chat.send(change("quantity", 18), answer=answer, mid="revised")
+    assert result.reply is None and result.lead.quantity.exact_count == 18
+    assert chat.send(mid="revised") == result and len(chat.script.calls) == 2
+    if answer == "yes":
+        assert result.status == "sales_requested"
+        (request,) = chat.records.requests
+        assert request.reason == "below_minimum_accepted"
+        assert (
+            "18 peças" in request.partial_summary
+            and "19 peças" not in request.partial_summary
+        )
+    else:
+        assert result.status == "below_minimum_paused" and not chat.records.requests
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_offer_answer_expires_when_threshold_changes(chat, answer):
+    chat.send(*facts, change("quantity", 19))
+    chat.policy.minimum_quantity = 30
+    result = chat.send(answer=answer)
+    assert result.status == "sales_offer" and "30" in result.reply
+    assert not chat.records.requests

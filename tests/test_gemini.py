@@ -2,7 +2,9 @@ import json
 from copy import deepcopy
 from unittest.mock import Mock
 
+import httpx2
 import pytest
+from google.genai import types
 
 from ai_sales_agent import ports
 from ai_sales_agent.adapters.gemini import Gemini
@@ -15,13 +17,70 @@ from .fakes import change, facts, output
 VALID = json.dumps(output(minimum=None))
 
 
-def response(text=VALID, reason="STOP"):
-    return Mock(
-        text=text,
-        candidates=[Mock(finish_reason=reason)],
-        usage_metadata=None,
-        prompt_feedback=None,
+def candidate(text=VALID, reason=types.FinishReason.STOP, extra_parts=()):
+    return types.Candidate(
+        finish_reason=reason,
+        content=types.Content(
+            role="model", parts=[types.Part.from_text(text=text), *extra_parts]
+        ),
     )
+
+
+def response(text=VALID, reason=types.FinishReason.STOP, extra_parts=()):
+    return types.GenerateContentResponse(
+        candidates=[candidate(text, reason, extra_parts)]
+    )
+
+
+def test_sdk_text_parts_and_usage():
+    sdk = Mock()
+    sdk.models.generate_content.return_value = types.GenerateContentResponse(
+        candidates=[
+            candidate(
+                VALID[:10],
+                extra_parts=[
+                    types.Part(text=VALID[10:], thought_signature=b"signature")
+                ],
+            )
+        ],
+        usage_metadata=types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=20, candidates_token_count=10
+        ),
+    )
+    result = Gemini(sdk, "test").extract(Context(text="oi"))
+    assert result.raw == output(minimum=None)
+    assert (result.input_tokens, result.output_tokens) == (20, 10)
+
+
+@pytest.mark.parametrize(
+    "error,retry", [(httpx2.ReadTimeout, True), (httpx2.UnsupportedProtocol, False)]
+)
+def test_sdk_transport_retry_budget(error, retry):
+    sdk = Mock()
+    clock = Mock(return_value=0.0)
+
+    def advance(seconds):
+        clock.return_value += seconds
+
+    def generate(**kwargs):
+        if clock() == 0:
+            advance(0.5)
+            raise error("private")
+        return response()
+
+    call = sdk.models.generate_content
+    call.side_effect = generate
+    provider = Gemini(sdk, "model", timeout=1, attempts=2, clock=clock, sleep=advance)
+    ctx = Context(text="oi")
+    if retry:
+        assert provider.extract(ctx).raw == output(minimum=None)
+        assert call.call_count == 2
+        assert 0 < call.call_args.kwargs["config"].http_options.timeout <= 300
+    else:
+        with pytest.raises(Unavailable):
+            provider.extract(ctx)
+        call.assert_called_once()
+    assert clock() < 1
 
 
 def test_sdk():
@@ -65,9 +124,17 @@ def test_sdk():
     [
         response(""),
         response("bad"),
-        response("{}", "MAX_TOKENS"),
-        response(reason="SAFETY"),
-        Mock(candidates=[]),
+        response(reason=types.FinishReason.MAX_TOKENS),
+        response(reason=types.FinishReason.SAFETY),
+        types.GenerateContentResponse(candidates=[]),
+        types.GenerateContentResponse(candidates=[candidate(), candidate()]),
+        types.GenerateContentResponse(
+            candidates=[candidate()],
+            prompt_feedback=types.GenerateContentResponsePromptFeedback(
+                block_reason=types.BlockedReason.SAFETY
+            ),
+        ),
+        response(extra_parts=[types.Part(text=" ", thought=True)]),
         RuntimeError("private"),
     ],
 )
@@ -115,11 +182,23 @@ def test_total_deadline_releases_caller():
     ],
 )
 def test_invalid_payload_rollback(chat, payload):
+    assert_invalid_then_retry(chat, response(payload))
+
+
+def test_approval_with_function_call_rolls_back(chat):
+    mixed = response(
+        json.dumps(output(answer="yes", minimum=None)),
+        extra_parts=[types.Part.from_function_call(name="approve", args={})],
+    )
+    assert_invalid_then_retry(chat, mixed)
+
+
+def assert_invalid_then_retry(chat, invalid):
     chat.send(*facts, change("quantity", 20))
     before = deepcopy(chat.records)
     sdk = Mock()
     sdk.models.generate_content.side_effect = [
-        response(payload),
+        invalid,
         response(json.dumps(output(answer="yes", minimum=None))),
     ]
 

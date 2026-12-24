@@ -148,3 +148,52 @@ def test_rejection_after_minimum_change_allows_correction_before_offer(chat):
     assert rejected.reply == chat.policy.templates.correction
     assert chat.state.lead.pending_review is None
     assert chat.send(change("quantity", 30)).status == "awaiting_confirmation"
+
+
+def test_literal_question_mark_survives_review_and_confirmation(chat):
+    email = "pedidos?loja@example.org"
+    review = chat.send(*facts, change("email", email), change("quantity", 25))
+    assert review.lead.email == email
+    pending = chat.state.lead.pending_review
+    assert email in pending.summary_text
+    assert review.reply == chat.policy.templates.review.format(
+        summary=pending.summary_text
+    )
+    confirmed = chat.send(answer="yes")
+    assert confirmed.status == "confirmed" and confirmed.lead.email == email
+    assert chat.state.lead.confirmed_review.snapshot == pending
+
+
+@pytest.mark.parametrize("action", ["approve", "resolve", "withdraw"])
+def test_uncertain_deadline_review(chat, action):
+    chat.send(*facts, change("quantity", 25), change("deadline", "segunda"))
+    if action == "resolve":
+        chat.policy.templates = Templates(uncertain="{field} em aberto")
+    review = chat.send(
+        change("deadline", None, "ambiguous", "terça ou quinta"), answer="yes"
+    )
+    assert review.status == "awaiting_confirmation" and review.lead.deadline is None
+    pending = chat.state.lead.pending_review
+    assert pending.presenting_turn == 2
+    assert (
+        "prazo em aberto" if action == "resolve" else "prazo a confirmar"
+    ) in pending.summary_text
+    assert pending.summary_text in review.reply
+    assert all(day not in review.reply for day in ["segunda", "terça", "quinta"])
+    if action != "approve":
+        update = (
+            change("deadline", "sexta")
+            if action == "resolve"
+            else change("deadline", None, "clear", "sem prazo")
+        )
+        fresh = chat.send(update, answer="yes")
+        assert fresh.status == "awaiting_confirmation"
+        assert "em aberto" not in fresh.reply and "a confirmar" not in fresh.reply
+        assert (
+            ("prazo: sexta" in fresh.reply)
+            if action == "resolve"
+            else ("prazo" not in fresh.reply)
+        )
+        pending = chat.state.lead.pending_review
+    assert chat.send(answer="yes").status == "confirmed"
+    assert chat.state.lead.confirmed_review.snapshot == pending

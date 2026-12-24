@@ -80,3 +80,71 @@ def test_quantity_clarification_uses_current_limit(chat, initial_limit, active_l
     assert request.reason == "clarification_limit"
     assert request.flagged_fields == ["quantity"]
     assert request.message_id == "limit"
+
+
+def test_sales_summary_preserves_literal_question_mark(chat):
+    email = "pedidos?loja@example.org"
+    lead = chat.send(*facts, change("email", email), change("quantity", 25)).lead
+    result = chat.send(intent="request_person")
+    (request,) = chat.records.requests
+    assert lead.email == result.lead.email == email
+    assert email in request.partial_summary
+
+
+@pytest.mark.parametrize("action", ["disputed", "resolve", "withdraw"])
+def test_optional_dispute_flagged_only_while_unresolved(chat, action):
+    chat.send(*facts, change("deadline", "segunda"), change("quantity", 25))
+    review = chat.send(change("deadline", None, "ambiguous", "terça ou quinta"))
+    assert review.status == "awaiting_confirmation" and not review.missing_fields
+    assert not chat.records.requests
+    if action == "resolve":
+        chat.send(change("deadline", "sexta"))
+    elif action == "withdraw":
+        chat.send(change("deadline", None, "clear", "sem prazo"))
+    result = chat.send(intent="request_person")
+    assert result.reply is None and not result.missing_fields
+    (request,) = chat.records.requests
+    assert request.flagged_fields == (["deadline"] if action == "disputed" else [])
+    assert all(
+        day not in request.partial_summary for day in ["segunda", "terça", "quinta"]
+    )
+    assert ("sexta" in request.partial_summary) == (action == "resolve")
+
+
+def test_missing_and_disputed_fields_flagged_once(chat):
+    chat.send(*facts[:3], change("quantity", 25))
+    chat.send(
+        change("city", None, "ambiguous", "A ou B"),
+        change("deadline", None, "ambiguous", "terça ou quinta"),
+        intent="request_person",
+    )
+    (request,) = chat.records.requests
+    assert request.flagged_fields == ["phone", "city", "deadline"]
+
+
+def test_clarification_limit_precedes_new_offer(chat):
+    chat.send(*facts, change("quantity", 25))
+    original = chat.send(change("city", None, "ambiguous", "A ou B"))
+    assert "cidade" in original.reply and chat.send().reply == original.reply
+    assert chat.state.failed_attempts == {"city": 1}
+    result = chat.send(change("quantity", 19), mid="second")
+    assert result.status == "sales_requested" and result.reply is None
+    assert chat.state.failed_attempts == {"city": 2}
+    assert chat.send(mid="second") == result
+    later = chat.send(change("quantity", 20))
+    assert later.reply is None and later.lead.quantity.exact_count == 19
+    assert chat.state.pending_question is None and len(chat.script.calls) == 4
+    (request,) = chat.records.requests
+    assert request.reason == "clarification_limit"
+    assert request.flagged_fields == ["city", "quantity"]
+
+
+def test_offer_suspends_city_clarification(chat):
+    chat.send(change("city", None, "ambiguous", "A ou B"))
+    assert chat.send(change("quantity", 19)).status == "sales_offer"
+    assert chat.state.failed_attempts == {"city": 1}
+    assert chat.send().reply is None
+    assert chat.send(answer="no").status == "below_minimum_paused"
+    assert "cidade" in chat.send(change("quantity", 20)).reply
+    assert chat.state.failed_attempts == {"city": 1}
+    assert chat.send().status == "sales_requested"

@@ -111,7 +111,7 @@ def decide(s: Conversation, x: Extraction, mid: str) -> str | None:
         s.pending_question = replies.collect(s, field)
     else:
         s.status = "awaiting_confirmation"
-        summary = replies.summary(public(s), s.policy_snapshot.templates)
+        summary = replies.summary(public(s), p.templates, s.unresolved_fields)
         s.lead.pending_review = PendingReview(
             summary_text=summary,
             lead_revision=s.revision,
@@ -133,7 +133,7 @@ def escalate(s: Conversation, mid: str, reason: Reason) -> SalesRequest:
         conversation_id=s.id,
         message_id=mid,
         reason=reason,
-        flagged_fields=missing(s),
+        flagged_fields=list(dict.fromkeys([*missing(s), *s.unresolved_fields])),
         partial_summary=replies.summary(public(s), s.policy_snapshot.templates),
         saved_questions=s.saved_questions,
     )
@@ -151,7 +151,6 @@ def advance(
         return None, None
     pending_offer = (
         s.status == "sales_offer"
-        and not revised
         and not threshold_changed
         and eligibility(s) == "below"
     )
@@ -242,10 +241,11 @@ def process_message(
                 q = s.lead.quantity
                 if q.threshold:
                     s.lead.quantity = Quantity(
+                        exact_count=q.exact_count,
                         estimate=q.estimate,
-                        evidence={"estimate": q.evidence["estimate"]}
-                        if q.estimate is not None
-                        else {},
+                        evidence={
+                            k: v for k, v in q.evidence.items() if k != "minimum_answer"
+                        },
                     )
             s.policy_snapshot = p
             apply_changes(s, x, message_id)
