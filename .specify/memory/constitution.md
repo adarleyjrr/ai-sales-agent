@@ -82,9 +82,9 @@
 - Identify the violated rule, responsible component and supporting evidence for each finding.
 - Treat hypothetical interpretation errors as evaluation candidates. Require an observed model
   result that disagrees with the expected interpretation before reporting a semantic defect.
-- Require an implementation fix when application code violates a rule. A controlled model output
-  can demonstrate that violation without a live model run.
-- Never require application code to interpret natural language to pass a test or close a finding.
+- Append a task only if a plausible customer message or realistic failure triggers the problem,
+  or if it risks data loss, unauthorized access or duplicate actions. A controlled model output
+  can demonstrate it. Report everything else as a proposed limitation.
 
 ## Closeout
 
@@ -95,11 +95,12 @@
 ## Governance
 
 - Apply these rules during planning, analysis, implementation and verification.
-- Report unmet requirements and keep the affected feature open until resolved.
+- Report unmet requirements. Keep the feature open until each is resolved or the owner explicitly
+  accepts it as a limitation.
 - Document each amendment's reason, date and version. Increment the major version for incompatible
   rule changes, minor for additions or expansions and patch for clarifications.
 
-Version 1.1.0 separates language interpretation from application decisions so verification targets
-the component responsible for each failure.
+Version 1.2.0 limits convergence tasks to realistic problems and lets the owner accept limitations,
+because repeated convergence kept adding work for unlikely combinations.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-20 | **Last Amended**: 2026-12-23
+**Version**: 1.2.0 | **Ratified**: 2026-12-20 | **Last Amended**: 2026-12-24
