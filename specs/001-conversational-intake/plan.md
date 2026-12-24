@@ -19,13 +19,13 @@ Build one internal FastAPI message endpoint over a transport-independent Python 
 
 ### Runtime limits
 
-Use deployment settings independent of qualification policy. Default to a 10-second total extraction deadline (GEMINI_TIMEOUT_SECONDS), one attempt including the first call (GEMINI_MAX_ATTEMPTS) and a 2-second conversation lock wait (INTAKE_LOCK_TIMEOUT_SECONDS). Require positive integers at startup. These are configurable development defaults, not service guarantees.
+Use deployment settings independent of qualification policy. Default to a 10-second total extraction deadline (GEMINI_TIMEOUT_SECONDS), one attempt including the first call (GEMINI_MAX_ATTEMPTS), a 2-second conversation lock wait (INTAKE_LOCK_TIMEOUT_SECONDS) and a 20-second total for each message or operator command (INTAKE_TIMEOUT_SECONDS). Require positive integers at startup. These are configurable development defaults, not service guarantees.
 
 Start the extraction deadline after acquiring the lock. Include all attempts and backoff in that budget, cap each call at the remaining time and prevent additional SDK retries. Retry only transient provider failures within both limits. Apply the lock wait to messages and operator commands. On timeout, roll back, release the lock and return the contract's unavailable error. A caller can retry with the same ID.
 
 ## Constitution check
 
-Against [constitution v1.0.0](../../.specify/memory/constitution.md). Both reviews assess the design. Delivery evidence remains outstanding.
+Against [constitution v1.2.0](../../.specify/memory/constitution.md). Both reviews assess the design. Principles VI–IX were added after planning and reviewed on 2026-12-24. Delivery evidence remains outstanding.
 
 | Principle | Before research | After design |
 | --- | --- | --- |
@@ -34,6 +34,10 @@ Against [constitution v1.0.0](../../.specify/memory/constitution.md). Both revie
 | III. Factual accuracy | Pass. Only customer statements and configured intake rules are in scope. | Pass. Store message evidence, preserve uncertainty and refer unsupported questions to sales. Never assert product, price, inventory or order status claims. |
 | IV. Tool execution | Pass. No model tools or external sales writes. | Pass. Validate and authorize commands in Python, serialize retries, deduplicate requests and require explicit operator resume after takeover. |
 | V. Data protection | Pass. Authenticated caller verifies ownership on every submission. | Pass. Scope storage and history before replay, enforce negative access tests and redact diagnostics. |
+| VI. Natural-language interpretation | Not yet defined. | Pass. Gemini interprets messages. Python checks structure, formats and exact quotes only. |
+| VII. Business logic | Not yet defined. | Pass. Python applies one versioned policy to validated structured inputs. |
+| VIII. Model interfaces | Not yet defined. | Pass. The [extraction contract](contracts/extraction.md) defines a strict provider-neutral result, rejected whole when invalid. Prompt, schema and configuration are versioned. |
+| IX. State and reliability | Not yet defined. | Pass. PostgreSQL commits each turn atomically. [Runtime limits](#runtime-limits) bound extraction, attempts and lock waits, and a total limit covers each operation. |
 
 ## Project structure
 
