@@ -32,12 +32,14 @@ Override Portuguese wording with `QualificationPolicy.templates`. Overrides must
 - `evals/` holds synthetic conversations, retrieval examples and model evaluation procedures.
 - `specs/` holds numbered Spec Kit features. Each vault-backed feature keeps its original brief and evidence alongside the spec.
 - The [shared lifecycle guide](../agent-workflows/workflows/feature/README.md) and [template](../agent-workflows/workflows/feature/handoff-template.md) live in the sibling checkout.
-- [Constitution](.specify/memory/constitution.md) sets engineering rules. Spec Kit manages the rest of `.specify/` and its Codex skills.
+- [Constitution](.specify/memory/constitution.md) sets engineering rules. Spec Kit manages the rest of `.specify/` and the `speckit-*` skills for Codex (`.agents/skills/`) and Claude Code (`.claude/skills/`).
 
 ## Starting a feature
 
 Keep a trusted checkout of agent-workflows beside this repository. The three feature links under `.agents/skills/` resolve there. The shared skills must also be available in the vault for vault-side invocation.
 
 Use `$feature-draft` in the vault. After review and commit, `$feature-start` creates the spec and synchronizes the brief. Review before implementation. Use `$feature-closeout` to pause or verify, and `$feature-start` to resume. See [agent instructions](AGENTS.md).
+
+The Spec Kit stages run in either agent. Use `$speckit-plan` in Codex or `/speckit-plan` in Claude Code, and likewise for the other `speckit-*` skills. Both share `.specify/` and `specs/`, so work on a feature with one agent at a time. The `feature-*` skills are currently linked for Codex only.
 
 Each numbered spec keeps a synchronized handoff.md and immutable source.json. Verification belongs in the closure section. Link separate reports only when useful. Never include client identifiers, private conversations or credentials.
