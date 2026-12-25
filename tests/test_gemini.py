@@ -11,7 +11,7 @@ from ai_sales_agent import ports
 from ai_sales_agent.adapters import gemini
 from ai_sales_agent.adapters.gemini import Gemini
 from ai_sales_agent.intake import process_message
-from ai_sales_agent.models import Context
+from ai_sales_agent.models import Context, Exchange
 from ai_sales_agent.ports import InvalidExtraction, Unavailable
 
 from .fakes import change, facts, output
@@ -53,6 +53,17 @@ def test_sdk_text_parts_and_usage():
     result = Gemini(sdk, "test").extract(Context(text="oi"))
     assert result.raw == output()
     assert (result.input_tokens, result.output_tokens) == (20, 10)
+
+
+def test_current_message_follows_earlier_exchanges():
+    sdk = Mock()
+    sdk.models.generate_content.return_value = response()
+    exchange = Exchange(alias="t1", customer="Campinas ou Santos", assistant="Qual?")
+    context = Context(text="São Paulo", unresolved=["city"], recent=[exchange])
+    Gemini(sdk, "test").extract(context)
+    contents = sdk.models.generate_content.call_args.kwargs["contents"]
+    assert Context.model_validate_json(contents) == context
+    assert list(json.loads(contents))[-1] == "text"
 
 
 @pytest.mark.parametrize(
@@ -302,7 +313,7 @@ def test_work_before_call_uses_extraction_deadline(
         if at == stage and delays:
             clock.return_value += delays.pop()
 
-    serialize = Context.model_dump_json
+    serialize = Context.model_dump
 
     def prepare(self, **kwargs):
         delay("preparation")
@@ -317,7 +328,7 @@ def test_work_before_call_uses_extraction_deadline(
             future.set_exception(error)
         return future
 
-    monkeypatch.setattr(Context, "model_dump_json", prepare)
+    monkeypatch.setattr(Context, "model_dump", prepare)
     monkeypatch.setattr(gemini, "_pool", Mock(submit=submit))
     sdk = Mock()
     call = sdk.models.generate_content

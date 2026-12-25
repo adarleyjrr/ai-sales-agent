@@ -111,6 +111,22 @@ class QualificationPolicy(Model):
         return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
 
 
+def changed_fields(before: "Conversation", after: "Conversation") -> set[FieldName]:
+    """Compare lead values and disputes, so restating a detail is not a change."""
+
+    def value(s: "Conversation", field: TextField):
+        fact = getattr(s.lead, field)
+        return fact and fact.value, field in s.unresolved_fields
+
+    def quantity(s: "Conversation"):
+        return s.lead.quantity.model_dump(exclude={"evidence"})
+
+    changed: set[FieldName] = {f for f in FIELDS if value(before, f) != value(after, f)}
+    if quantity(before) != quantity(after):
+        changed.add("quantity")
+    return changed
+
+
 def apply_changes(s: "Conversation", x: "Extraction", mid: str):
     from .models import Fact, Quantity
 
@@ -119,7 +135,6 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
         s.failed_attempts.pop("quantity", None)
 
     for c in x.changes:
-        s.revision += 1
         if c.field == "quantity":
             # Any quantity statement replaces all earlier quantity evidence.
             s.lead.quantity = Quantity()
@@ -152,7 +167,6 @@ def apply_changes(s: "Conversation", x: "Extraction", mid: str):
     answer = x.minimum_answer(prompt, s.policy_snapshot.minimum_quantity)
     if answer is not None:
         q = s.lead.quantity
-        s.revision += 1
         s.lead.quantity = Quantity(
             exact_count=q.exact_count,
             estimate=q.estimate,

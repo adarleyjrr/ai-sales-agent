@@ -176,3 +176,43 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 - In run 1 the draft returned an unstated answer for “Entre 30 e 40” and treated a phone withdrawal as a rejection. The final wording addresses both, and neither recurred where the case was available.
 - Run 7 is the first complete run and the new baseline. No regression comparison was possible because the suite changed. Unavailable cases have no usage and provide no evidence. Runs 1–6 were incomplete.
 - Provider availability remains a risk. One case in run 7 took longer than the 10-second runtime default.
+
+## Phase 14 implementation checks, 2026-12-24
+
+- T096 is complete. The Gemini free tier limit of 500 requests a day interrupted the first evaluation runs. Later runs with a new key completed on Gemini 3.1 Flash Lite and 3.5 Flash Lite.
+- T096 changed the prompt to `intake-10`, moved the current message after the earlier exchanges in the request and described the evidence field in the schema. The evidence check is unchanged. The evaluator now accepts unresolved fields and recent exchanges. Scripted outputs verify that evidence quoted from an earlier message is reported as an invalid extraction.
+- T097 (SC-001, SC-002, SC-004) compares lead values and disputes before and after each turn. “Sim, 50 uniformes mesmo” confirmed the pending summary, while a different value alongside a yes required a fresh review. Restating one of two disputed cities resolved the dispute. Restating 19 after declining stayed silent, and 18, 20 or an unclear quantity after a minimum change resumed intake. A rejection that restates details now asks what to correct.
+- The new behavior tests failed before the fixes in the expected places. Python 3.12 then passed `make format` and `make check` with 271 offline tests. Extraction and storage were simulated. `make setup`, the PostgreSQL integration suite and the live HTTP restart smoke test were not repeated because dependencies, storage and migrations did not change.
+
+### Live Gemini evaluation (SC-006)
+
+`make eval` used the 25-case suite (`5fee63641feb`). Runs 1 to 6 used Gemini 3.1 Flash Lite. The draft of `intake-10` used schema prefix `78a49704611d` at 20 seconds and six attempts per case. The final version uses `3906d39ec674` and ran at 60 seconds and 12.
+
+| Run | Prompt | Passed | Unavailable | Discrepancies | Total ms | Reported input tokens | Reported output tokens |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | intake-10 draft | 15/25 | 9 | clarify-unknown | 53,769 | 19,164 | 976 |
+| 2 | intake-10 draft | 15/25 | 9 | clarify-unknown | 68,430 | 18,986 | 862 |
+| 3 | intake-10 draft | 20/25 | 4 | minimum-range | 35,493 | 24,659 | 1,570 |
+| 4 | intake-10 draft | 22/25 | 1 | minimum-range, clarify-unknown | 31,475 | 28,312 | 1,556 |
+| 5 | intake-10 | 0/25 | 25 | None | 260,921 | 0 | 0 |
+| 6 | intake-10 | 0/25 | 25 | None | 264,898 | 0 | 0 |
+
+- Runs 1 to 6 were incomplete. Runs 5 and 6 hit the daily quota and provide no evidence. A seventh run was stopped for the same reason.
+- Separate probes ran 13 of the 25 cases four times each with the final prompt. All 47 returned results matched, including both draft discrepancies, and five were unavailable.
+- In a probe outside the suite, “Preciso perguntar pro meu sócio” in reply to a clarification was returned once as a product question. Three other attempts were unavailable.
+
+The final version then ran three times per model with the same settings (60 seconds, 12 attempts).
+
+| Model | Run | Passed | Complete | Discrepancies | Unavailable | Total ms | Reported input tokens | Reported output tokens |
+| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: |
+| 3.1 Flash Lite | 1 | 24/25 | Yes | reject-summary | None | 49,444 | 31,491 | 1,794 |
+| 3.1 Flash Lite | 2 | 25/25 | Yes | None | None | 28,973 | 31,491 | 1,682 |
+| 3.1 Flash Lite | 3 | 24/25 | No | None | clarify-ambiguous | 50,669 | 30,171 | 1,512 |
+| 3.5 Flash Lite | 1 | 24/25 | Yes | reject-summary | None | 50,880 | 31,491 | 1,710 |
+| 3.5 Flash Lite | 2 | 23/25 | No | reject-summary | minimum-yes-limit | 41,637 | 30,199 | 1,500 |
+| 3.5 Flash Lite | 3 | 25/25 | Yes | None | None | 22,478 | 31,491 | 1,708 |
+
+- Each model has a new baseline from its complete 25/25 run. The evaluator listed the two unavailable cases as regressions, but they returned no result to compare. No returned result regressed a case except `reject-summary` on 3.5 run 2, which had also failed in run 1.
+- In `reject-summary` the model returned `reject_summary` without `answer: "no"`. Intake accepts either signal as a rejection, so the customer sees the same reply. The prompt was not changed for it. In six more probes per model, 3.5 omitted the answer every time and 3.1 never did in five returned results.
+- Eleven phrases outside the suite ran four times per model with one attempt each. On 3.1, 38 of 43 returned results matched: “Preciso perguntar pro meu sócio” was returned as a product question all four times and “Isso aí, pode mandar” once was not read as an approval. On 3.5, 39 of 40 matched. The remaining result omitted a restated quantity but kept the approval, which has the same effect.
+- With one attempt, 3.1 failed 1 of 44 calls (504) and 3.5 failed 4 of 44 (503, high demand). Median latency was 0.67 and 0.90 seconds.

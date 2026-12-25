@@ -40,6 +40,8 @@ class Fixture(Script):
         assert c["context"] == context.facts
         prompt = context.prompt and context.prompt.model_dump(exclude_none=True)
         assert prompt == c.get("prompt")
+        assert context.unresolved == c.get("unresolved", [])
+        assert [e.model_dump() for e in context.recent] == c.get("recent", [])
         self.raw = self.overrides.get(c["id"], scripted(c))
         return super().extract(context)
 
@@ -147,6 +149,19 @@ QUESTION = "O tecido dos uniformes é antialérgico?"
             {"signal": ["intent"], "unexpected": ["intent"]},
             ["intent"],
         ),
+        ("clarify-resolved", output(), {"missing": ["city"]}, []),
+        (
+            "clarify-resolved",
+            output(change("city", None, "ambiguous", "Campinas")),
+            {"value": ["city"], "operation": ["city"], "uncertainty": ["city"]},
+            [],
+        ),
+        (
+            "clarify-ambiguous",
+            output(change("city", "Campinas")),
+            {"value": ["city"], "operation": ["city"], "uncertainty": ["city"]},
+            [],
+        ),
     ],
 )
 def test_conversational_discrepancies(id, raw, mismatch, unsupported):
@@ -156,6 +171,15 @@ def test_conversational_discrepancies(id, raw, mismatch, unsupported):
     assert row["id"] == id and "error" not in row
     assert row["mismatch"] == mismatch and row["unsupported"] == unsupported
     assert QUESTION not in json.dumps(report)
+
+
+@pytest.mark.parametrize("id", ["clarify-resolved", "clarify-unknown"])
+def test_evidence_from_earlier_exchange_is_invalid(id):
+    stale = change("city", None, "ambiguous", "Campinas ou talvez Santos")
+    report = run(Fixture(**{id: output(stale)}), "test", "v1")
+    (row,) = [r for r in report["cases"] if not r["passed"]]
+    assert row["id"] == id and row["error"] == "invalid_extraction"
+    assert not report["complete"]
 
 
 def test_versions(monkeypatch):

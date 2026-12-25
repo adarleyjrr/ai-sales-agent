@@ -142,3 +142,32 @@ def test_offer_reply_that_requests_person(chat, changes, answer, minimum, reason
     (request,) = chat.records.requests
     assert request.reason == reason and request.message_id == "help"
     assert not chat.state.lead.pending_review and not chat.state.lead.confirmed_review
+
+
+@pytest.mark.parametrize("minimum", [20, 30])
+def test_restated_count_keeps_declined_offer_silent(chat, minimum):
+    chat.send(*facts, change("quantity", 19))
+    chat.send(answer="no")
+    chat.policy = QualificationPolicy(minimum_quantity=minimum)
+    result = chat.send(change("quantity", 19), text="São 19 mesmo")
+    assert result.status == "below_minimum_paused" and result.reply is None
+    assert not chat.records.requests
+    assert chat.send(change("quantity", 18)).status == "sales_offer"
+    assert chat.send(answer="no").status == "below_minimum_paused"
+    assert chat.send(change("quantity", 30)).status == "awaiting_confirmation"
+
+
+def test_revision_to_minimum_resumes_declined_offer(chat):
+    chat.send(*facts, change("quantity", 19))
+    chat.send(answer="no")
+    chat.send(change("quantity", 19))
+    assert chat.send(change("quantity", 20)).status == "awaiting_confirmation"
+
+
+def test_unclear_quantity_after_minimum_change_resumes_declined_offer(chat):
+    chat.send(*facts)
+    chat.send(answer="no")
+    assert chat.send(answer="no").status == "below_minimum_paused"
+    chat.policy = QualificationPolicy(minimum_quantity=30)
+    result = chat.send(change("quantity", None, "ambiguous", "15 ou 25"))
+    assert result.status == "collecting" and "30" in result.reply

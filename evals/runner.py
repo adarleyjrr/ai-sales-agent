@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from time import monotonic
 
-from ai_sales_agent.models import Context, Extraction, Prompt, validate_result
+from ai_sales_agent.models import Context, Exchange, Extraction, Prompt, validate_result
 from ai_sales_agent.ports import Extractor, InvalidExtraction, Unavailable
 
 source = Path(__file__).with_name("cases.json").read_bytes()
@@ -67,7 +67,9 @@ def run(
         ctx = Context(
             text=case["text"],
             facts=case["context"],
+            unresolved=case.get("unresolved", []),
             prompt=Prompt.model_validate(prompt_case) if prompt_case else None,
+            recent=[Exchange.model_validate(e) for e in case.get("recent", [])],
         )
         start = monotonic()
         row = {

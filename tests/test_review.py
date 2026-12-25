@@ -228,3 +228,55 @@ def test_uncertain_deadline_review(chat, action):
         pending = chat.state.lead.pending_review
     assert chat.send(answer="yes").status == "confirmed"
     assert chat.state.lead.confirmed_review.snapshot == pending
+
+
+RESTATED = [facts[2], change("quantity", 50)]
+
+
+def test_approval_restating_details_confirms(chat):
+    chat.send(*facts, change("quantity", 50))
+    pending = chat.state.lead.pending_review
+    result = chat.send(
+        *RESTATED,
+        answer="yes",
+        intent="approve_summary",
+        text="Sim, 50 uniformes mesmo",
+        mid="approve",
+    )
+    assert result.status == "confirmed"
+    review = chat.state.lead.confirmed_review
+    assert review.snapshot == pending and review.approving_message_id == "approve"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        change("quantity", 60),
+        change("quantity", 50, "estimate"),
+        change("product", "camisetas"),
+        change("phone", None, "ambiguous", "00123 ou 00456"),
+        change("deadline", "em maio"),
+    ],
+)
+def test_approval_with_different_detail_needs_fresh_review(chat, changed):
+    chat.send(*facts, change("quantity", 50))
+    kept = [c for c in RESTATED if c["field"] != changed["field"]]
+    result = chat.send(*kept, changed, answer="yes", intent="approve_summary")
+    assert result.status in ("awaiting_confirmation", "collecting")
+    assert not chat.state.lead.confirmed_review
+
+
+@pytest.mark.parametrize("city", ["Campinas", "Santos"])
+def test_restating_disputed_value_resolves_it(chat, city):
+    chat.send(*facts, change("quantity", 50))
+    chat.send(change("city", None, "ambiguous", "Campinas ou Santos"))
+    result = chat.send(change("city", city), answer="yes")
+    assert result.status == "awaiting_confirmation" and result.lead.city == city
+    assert not chat.state.unresolved_fields
+    assert chat.state.lead.pending_review.presenting_turn == 3
+
+
+def test_rejection_restating_details_asks_for_correction(chat):
+    chat.send(*facts, change("quantity", 50))
+    result = chat.send(*RESTATED, answer="no", intent="reject_summary")
+    assert result.reply == chat.policy.templates.correction

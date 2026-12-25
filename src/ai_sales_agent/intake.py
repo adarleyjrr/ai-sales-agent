@@ -26,8 +26,10 @@ from .models import (
 from .policy import (
     FIELDS,
     OFFERS,
+    FieldName,
     QualificationPolicy,
     apply_changes,
+    changed_fields,
     clarification_failed,
     disputes,
     eligibility,
@@ -146,7 +148,11 @@ def escalate(s: Conversation, mid: str, reason: Reason) -> SalesRequest:
 
 
 def advance(
-    s: Conversation, x: Extraction, mid: str, revised: bool, threshold_changed: bool
+    s: Conversation,
+    x: Extraction,
+    mid: str,
+    edited: set[FieldName],
+    threshold_changed: bool,
 ) -> tuple[str | None, SalesRequest | None]:
     p = s.policy_snapshot
     s.saved_questions.extend(SavedQuestion(message_id=mid, span=q) for q in x.questions)
@@ -160,7 +166,7 @@ def advance(
         return None, escalate(s, mid, "below_minimum_accepted")
     if x.intent == "request_person":
         return None, escalate(s, mid, "product_help" if choosing else "direct_request")
-    if s.status == "below_minimum_paused" and not revised:
+    if s.status == "below_minimum_paused" and "quantity" not in edited:
         return None, None
     if pending_offer and x.answer == "no":
         s.status = "below_minimum_paused"
@@ -168,7 +174,6 @@ def advance(
         return None, None
     if clarification_failed(s, x):
         return None, escalate(s, mid, "clarification_limit")
-    edited = bool(x.changes)
     if (
         s.pending_question
         and s.pending_question.kind == "review"
@@ -241,7 +246,7 @@ def process_message(
                 x = validate_result(ctx, completion.raw)
             except ValueError:
                 raise InvalidExtraction from None
-            revised = any(c.field == "quantity" for c in x.changes)
+            before = s.model_copy(deep=True)
             threshold_changed = s.policy_snapshot.minimum_quantity != p.minimum_quantity
             if threshold_changed:
                 q = s.lead.quantity
@@ -255,7 +260,11 @@ def process_message(
                     )
             s.policy_snapshot = p
             apply_changes(s, x, message_id)
-            reply, request = advance(s, x, message_id, revised, threshold_changed)
+            changed = changed_fields(before, s)
+            if changed:
+                s.revision += 1
+            edited = changed & {c.field for c in x.changes}
+            reply, request = advance(s, x, message_id, edited, threshold_changed)
         result = Response(
             conversation_id=id,
             lead=public(s),
