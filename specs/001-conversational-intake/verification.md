@@ -11,30 +11,30 @@ Reviewed 2026-12-20 against the [specification](spec.md) and [seven source examp
 
 ## Acceptance evidence
 
-| Criterion | Observed result |
-| --- | --- |
-| SC-001 | The review tests preserved unrelated details through 50 → 60, phone withdrawal and restoration. A post-confirmation 70 appeared only in history. |
-| SC-002 | Eligible leads reached immediate review or review on continuing after a product question. Rejection required a fresh summary. Direct help on the final phone suppressed review. Only confirmed leads were ready. |
-| SC-003 | Quantity tests covered unknown, estimate, threshold acknowledgment without a count, 20 → 19 → 20, dispute, withdrawal and the exact 30 override. |
-| SC-004 | Replayed escalations created one request each. Declines created none. Tests covered independent IDs, per-field limits, operator suppression and resume. Real concurrent duplicates performed one extraction. |
-| SC-005 | Two synthetic owners retained distinct two-turn conversations, each with four ordered messages. State, pending prompts, lead snapshots, original responses and row counts matched across app and database restart. Scripted failures left records unchanged. |
-| SC-006 | The comparison below covered every handoff case, including uncertainty and prohibited inferences. |
-| SC-007 | Missing or invalid credentials failed before processing. The simulated forwarder blocked foreign assignments before HTTP. Intake rejected wrong owners before replay in memory and PostgreSQL. |
+| Criterion | Observed result                                                                                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SC-001    | The review tests preserved unrelated details through 50 → 60, phone withdrawal and restoration. A post-confirmation 70 appeared only in history.                                                                                                             |
+| SC-002    | Eligible leads reached immediate review or review on continuing after a product question. Rejection required a fresh summary. Direct help on the final phone suppressed review. Only confirmed leads were ready.                                             |
+| SC-003    | Quantity tests covered unknown, estimate, threshold acknowledgment without a count, 20 → 19 → 20, dispute, withdrawal and the exact 30 override.                                                                                                             |
+| SC-004    | Replayed escalations created one request each. Declines created none. Tests covered independent IDs, per-field limits, operator suppression and resume. Real concurrent duplicates performed one extraction.                                                 |
+| SC-005    | Two synthetic owners retained distinct two-turn conversations, each with four ordered messages. State, pending prompts, lead snapshots, original responses and row counts matched across app and database restart. Scripted failures left records unchanged. |
+| SC-006    | The comparison below covered every handoff case, including uncertainty and prohibited inferences.                                                                                                                                                            |
+| SC-007    | Missing or invalid credentials failed before processing. The simulated forwarder blocked foreign assignments before HTTP. Intake rejected wrong owners before replay in memory and PostgreSQL.                                                               |
 
 ## Live comparison
 
 Model `gemini-3.1-flash-lite`, prompt `intake-2`. Durations cover extraction and validation. Tokens are provider-reported input and candidate output.
 
-| Case | Result | ms | Input | Output |
-| --- | --- | ---: | ---: | ---: |
-| uniforms | 50 and product | 803 | 428 | 121 |
-| aprons | Approximate 30, product and use | 822 | 429 | 164 |
-| destination | Separate city and destination | 537 | 431 | 55 |
-| count-correction | Replaced 50 with 15 | 645 | 436 | 80 |
-| unknown | No invented count | 673 | 427 | 19 |
-| restaurant | Business only, no inferred use | 886 | 425 | 41 |
-| name-correction | Corrected name | 822 | 433 | 78 |
-| Total | 7 passed | 5188 | 3009 | 558 |
+| Case             | Result                          |   ms | Input | Output |
+| ---------------- | ------------------------------- | ---: | ----: | -----: |
+| uniforms         | 50 and product                  |  803 |   428 |    121 |
+| aprons           | Approximate 30, product and use |  822 |   429 |    164 |
+| destination      | Separate city and destination   |  537 |   431 |     55 |
+| count-correction | Replaced 50 with 15             |  645 |   436 |     80 |
+| unknown          | No invented count               |  673 |   427 |     19 |
+| restaurant       | Business only, no inferred use  |  886 |   425 |     41 |
+| name-correction  | Corrected name                  |  822 |   433 |     78 |
+| Total            | 7 passed                        | 5188 |  3009 |    558 |
 
 Earlier intake-1 evaluation passed five cases, omitted the uniforms product and returned an invalid extraction for aprons. The revised prompt and schema distinguish product, count, evidence and use. During HTTP testing, intermittent 503 responses and an invalid minimum extraction (502) required new attempts. Strict validation remained enabled. The successful runs demonstrate recovery and persistence. They do not establish provider availability.
 
@@ -69,13 +69,13 @@ Confirm required fields, threshold, exactness, below-minimum action and clarific
 
 `make eval` used the 12 synthetic cases, Gemini 3.1 Flash Lite, prompt `intake-7` and schema prefix `ec0f4ce26460`. The 20-second runs allowed six attempts per case (configuration prefix `091ddaac3f77`). The 60-second run allowed 12 (`b86e326aa1c1`). These overrides applied only to evaluation. Runtime defaults remain one attempt and 10 seconds.
 
-| Run | Limit | Passed | Unavailable | Total ms | Reported input tokens | Reported output tokens |
-| --- | ---: | ---: | --- | ---: | ---: | ---: |
-| 1 | 20 s | 11/12 | other-context | 44,554 | 8,395 | 781 |
-| 2 | 20 s | 11/12 | destination | 28,147 | 8,392 | 842 |
-| 3 | 20 s | 9/12 | destination, unknown, restaurant | 81,849 | 6,874 | 890 |
-| 4 | 60 s | 10/12 | aprons, count-correction | 128,353 | 7,625 | 887 |
-| 5 | 20 s | 12/12 | None | 30,344 | 9,156 | 1,019 |
+| Run | Limit | Passed | Unavailable                      | Total ms | Reported input tokens | Reported output tokens |
+| --- | ----: | -----: | -------------------------------- | -------: | --------------------: | ---------------------: |
+| 1   |  20 s |  11/12 | other-context                    |   44,554 |                 8,395 |                    781 |
+| 2   |  20 s |  11/12 | destination                      |   28,147 |                 8,392 |                    842 |
+| 3   |  20 s |   9/12 | destination, unknown, restaurant |   81,849 |                 6,874 |                    890 |
+| 4   |  60 s |  10/12 | aprons, count-correction         |  128,353 |                 7,625 |                    887 |
+| 5   |  20 s |  12/12 | None                             |   30,344 |                 9,156 |                  1,019 |
 
 Runs 1–4 were incomplete. The evaluator flagged unavailable cases as regressions against the last complete baseline. Usage was unavailable for those cases. All returned extractions matched expectations. Run 5 completed with zero discrepancies, unsupported assumptions or regressions.
 
@@ -91,11 +91,11 @@ Runs 1–4 were incomplete. The evaluator flagged unavailable cases as regressio
 
 `make eval` used the 12 synthetic cases with Gemini 3.1 Flash Lite, prompt `intake-7` and schema prefix `ec0f4ce26460`. Runtime defaults remain one attempt and 10 seconds.
 
-| Run | Evaluation limit | Passed | Unavailable | Total ms | Reported input tokens | Reported output tokens |
-| --- | --- | ---: | --- | ---: | ---: | ---: |
-| 1 | 20 s, 6 attempts | 10/12 | name-correction, other-context | 72,001 | 7,629 | 797 |
-| 2 | 60 s, 12 attempts | 11/12 | number-words | 104,668 | 8,394 | 957 |
-| 3 | 20 s, 6 attempts | 12/12 | None | 42,219 | 9,156 | 1,057 |
+| Run | Evaluation limit  | Passed | Unavailable                    | Total ms | Reported input tokens | Reported output tokens |
+| --- | ----------------- | -----: | ------------------------------ | -------: | --------------------: | ---------------------: |
+| 1   | 20 s, 6 attempts  |  10/12 | name-correction, other-context |   72,001 |                 7,629 |                    797 |
+| 2   | 60 s, 12 attempts |  11/12 | number-words                   |  104,668 |                 8,394 |                    957 |
+| 3   | 20 s, 6 attempts  |  12/12 | None                           |   42,219 |                 9,156 |                  1,057 |
 
 Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as regressions against the previous complete baseline. Usage excludes those cases. Run 3 matched all expected facts and uncertainty with no unsupported assumptions or regressions. Two cases took longer than the 10-second runtime default. The configuration prefixes were `091ddaac3f77` for runs 1 and 3 and `b86e326aa1c1` for run 2.
 
@@ -111,11 +111,11 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 
 `make eval` used the 12 synthetic cases with Gemini 3.1 Flash Lite, prompt `intake-7`, schema prefix `ec0f4ce26460` and configuration prefix `091ddaac3f77`. Evaluation allowed 20 seconds and six attempts per case. Runtime defaults remain one attempt and 10 seconds.
 
-| Run | Passed | Unavailable | Total ms | Reported input tokens | Reported output tokens |
-| --- | ---: | --- | ---: | ---: | ---: |
-| 1 | 11/12 | restaurant | 27,583 | 8,398 | 929 |
-| 2 | 11/12 | number-words | 33,837 | 8,394 | 979 |
-| 3 | 12/12 | None | 14,442 | 9,156 | 1,113 |
+| Run | Passed | Unavailable  | Total ms | Reported input tokens | Reported output tokens |
+| --- | -----: | ------------ | -------: | --------------------: | ---------------------: |
+| 1   |  11/12 | restaurant   |   27,583 |                 8,398 |                    929 |
+| 2   |  11/12 | number-words |   33,837 |                 8,394 |                    979 |
+| 3   |  12/12 | None         |   14,442 |                 9,156 |                  1,113 |
 
 Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as regressions against the previous complete baseline. Usage excludes those cases. All returned extractions matched expectations. Run 3 had zero discrepancies, unsupported assumptions or regressions. The cases do not exercise a changed minimum, so T088 has controlled evidence only.
 
@@ -130,19 +130,19 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 
 `make eval` used Gemini 3.1 Flash Lite and schema prefix `ec0f4ce26460`. The configuration prefix was `091ddaac3f77` at 20 seconds and six attempts per case and `b86e326aa1c1` at 60 seconds and 12. Runtime defaults remain one attempt and 10 seconds. The 18-case suite (`7ada6b932ad1`) covers T089. The 19-case suite (`49251b41336a`) adds “pelo menos 50”. “Draft” is an earlier wording of `intake-8` that was replaced before commit.
 
-| Run | Prompt | Limit | Passed | Unavailable | Discrepancies | Total ms | Reported input tokens | Reported output tokens |
-| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| 1 | intake-7 | 20 s | 15/18 | 0 | minimum-yes, phone-withdrawal, request-person | 18,169 | 14,070 | 1,290 |
-| 2 | intake-7 | 20 s | 12/18 | 3 | minimum-yes, phone-withdrawal, request-person | 53,988 | 11,782 | 1,075 |
-| 3 | intake-8 draft | 20 s | 16/19 | 1 | other-context, phone-withdrawal | 33,446 | 17,044 | 1,328 |
-| 4 | intake-8 draft | 20 s | 17/19 | 1 | phone-withdrawal | 38,487 | 17,047 | 1,490 |
-| 5 | intake-8 draft | 20 s | 16/19 | 3 | None | 40,284 | 15,136 | 1,235 |
-| 6 | intake-8 | 20 s | 17/19 | 2 | None | 26,599 | 17,391 | 1,094 |
-| 7 | intake-8 | 20 s | 13/19 | 6 | None | 43,964 | 13,178 | 1,098 |
-| 8 | intake-8 | 20 s | 18/19 | 1 | None | 18,107 | 18,358 | 1,336 |
-| 9 | intake-8 | 20 s | 11/19 | 8 | None | 57,102 | 11,372 | 773 |
-| 10 | intake-8 | 60 s | 18/19 | 1 | None | 78,304 | 18,393 | 1,297 |
-| 11 | intake-8 | 60 s | 19/19 | 0 | None | 38,884 | 19,394 | 1,361 |
+| Run | Prompt         | Limit | Passed | Unavailable | Discrepancies                                 | Total ms | Reported input tokens | Reported output tokens |
+| --- | -------------- | ----: | -----: | ----------: | --------------------------------------------- | -------: | --------------------: | ---------------------: |
+| 1   | intake-7       |  20 s |  15/18 |           0 | minimum-yes, phone-withdrawal, request-person |   18,169 |                14,070 |                  1,290 |
+| 2   | intake-7       |  20 s |  12/18 |           3 | minimum-yes, phone-withdrawal, request-person |   53,988 |                11,782 |                  1,075 |
+| 3   | intake-8 draft |  20 s |  16/19 |           1 | other-context, phone-withdrawal               |   33,446 |                17,044 |                  1,328 |
+| 4   | intake-8 draft |  20 s |  17/19 |           1 | phone-withdrawal                              |   38,487 |                17,047 |                  1,490 |
+| 5   | intake-8 draft |  20 s |  16/19 |           3 | None                                          |   40,284 |                15,136 |                  1,235 |
+| 6   | intake-8       |  20 s |  17/19 |           2 | None                                          |   26,599 |                17,391 |                  1,094 |
+| 7   | intake-8       |  20 s |  13/19 |           6 | None                                          |   43,964 |                13,178 |                  1,098 |
+| 8   | intake-8       |  20 s |  18/19 |           1 | None                                          |   18,107 |                18,358 |                  1,336 |
+| 9   | intake-8       |  20 s |  11/19 |           8 | None                                          |   57,102 |                11,372 |                    773 |
+| 10  | intake-8       |  60 s |  18/19 |           1 | None                                          |   78,304 |                18,393 |                  1,297 |
+| 11  | intake-8       |  60 s |  19/19 |           0 | None                                          |   38,884 |                19,394 |                  1,361 |
 
 - With `intake-7`, “Sim” to the minimum question added an unstated bound, a phone withdrawal was also marked as a summary rejection and a request for a person was returned with an invalid question, so the message would have failed with 502. Separate probes returned “pelo menos 50” as a bound plus an exact 50. The `intake-8` prompt addresses all four.
 - In run 3, other-context got a wrong product classification. It did not recur in later runs where the case was available.
@@ -163,15 +163,15 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 
 `make eval` used the 22-case suite (`6735bb5416b0`), Gemini 3.1 Flash Lite and schema prefix `78a49704611d`. The configuration prefix was `e0d22c852a89` at 10 seconds and one attempt per case, `091ddaac3f77` at 20 seconds and six and `b86e326aa1c1` at 60 seconds and 12. “Draft” is an earlier wording of `intake-9` that was replaced before commit.
 
-| Run | Prompt | Limit | Passed | Unavailable | Discrepancies | Total ms | Reported input tokens | Reported output tokens |
-| --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
-| 1 | intake-9 draft | 10 s | 18/22 | 2 | phone-withdrawal, minimum-range | 14,521 | 19,756 | 1,236 |
-| 2 | intake-9 | 20 s | 19/22 | 3 | None | 35,588 | 19,277 | 1,288 |
-| 3 | intake-9 | 20 s | 16/22 | 6 | None | 47,798 | 16,053 | 1,165 |
-| 4 | intake-9 | 20 s | 19/22 | 3 | None | 29,963 | 19,164 | 1,299 |
-| 5 | intake-9 | 20 s | 18/22 | 4 | None | 39,180 | 18,280 | 1,113 |
-| 6 | intake-9 | 60 s | 20/22 | 2 | None | 45,839 | 20,110 | 1,173 |
-| 7 | intake-9 | 60 s | 22/22 | 0 | None | 58,111 | 22,236 | 1,597 |
+| Run | Prompt         | Limit | Passed | Unavailable | Discrepancies                   | Total ms | Reported input tokens | Reported output tokens |
+| --- | -------------- | ----: | -----: | ----------: | ------------------------------- | -------: | --------------------: | ---------------------: |
+| 1   | intake-9 draft |  10 s |  18/22 |           2 | phone-withdrawal, minimum-range |   14,521 |                19,756 |                  1,236 |
+| 2   | intake-9       |  20 s |  19/22 |           3 | None                            |   35,588 |                19,277 |                  1,288 |
+| 3   | intake-9       |  20 s |  16/22 |           6 | None                            |   47,798 |                16,053 |                  1,165 |
+| 4   | intake-9       |  20 s |  19/22 |           3 | None                            |   29,963 |                19,164 |                  1,299 |
+| 5   | intake-9       |  20 s |  18/22 |           4 | None                            |   39,180 |                18,280 |                  1,113 |
+| 6   | intake-9       |  60 s |  20/22 |           2 | None                            |   45,839 |                20,110 |                  1,173 |
+| 7   | intake-9       |  60 s |  22/22 |           0 | None                            |   58,111 |                22,236 |                  1,597 |
 
 - In run 1 the draft returned an unstated answer for “Entre 30 e 40” and treated a phone withdrawal as a rejection. The final wording addresses both, and neither recurred where the case was available.
 - Run 7 is the first complete run and the new baseline. No regression comparison was possible because the suite changed. Unavailable cases have no usage and provide no evidence. Runs 1–6 were incomplete.
@@ -188,14 +188,14 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 
 `make eval` used the 25-case suite (`5fee63641feb`). Runs 1 to 6 used Gemini 3.1 Flash Lite. The draft of `intake-10` used schema prefix `78a49704611d` at 20 seconds and six attempts per case. The final version uses `3906d39ec674` and ran at 60 seconds and 12.
 
-| Run | Prompt | Passed | Unavailable | Discrepancies | Total ms | Reported input tokens | Reported output tokens |
-| --- | --- | ---: | ---: | --- | ---: | ---: | ---: |
-| 1 | intake-10 draft | 15/25 | 9 | clarify-unknown | 53,769 | 19,164 | 976 |
-| 2 | intake-10 draft | 15/25 | 9 | clarify-unknown | 68,430 | 18,986 | 862 |
-| 3 | intake-10 draft | 20/25 | 4 | minimum-range | 35,493 | 24,659 | 1,570 |
-| 4 | intake-10 draft | 22/25 | 1 | minimum-range, clarify-unknown | 31,475 | 28,312 | 1,556 |
-| 5 | intake-10 | 0/25 | 25 | None | 260,921 | 0 | 0 |
-| 6 | intake-10 | 0/25 | 25 | None | 264,898 | 0 | 0 |
+| Run | Prompt          | Passed | Unavailable | Discrepancies                  | Total ms | Reported input tokens | Reported output tokens |
+| --- | --------------- | -----: | ----------: | ------------------------------ | -------: | --------------------: | ---------------------: |
+| 1   | intake-10 draft |  15/25 |           9 | clarify-unknown                |   53,769 |                19,164 |                    976 |
+| 2   | intake-10 draft |  15/25 |           9 | clarify-unknown                |   68,430 |                18,986 |                    862 |
+| 3   | intake-10 draft |  20/25 |           4 | minimum-range                  |   35,493 |                24,659 |                  1,570 |
+| 4   | intake-10 draft |  22/25 |           1 | minimum-range, clarify-unknown |   31,475 |                28,312 |                  1,556 |
+| 5   | intake-10       |   0/25 |          25 | None                           |  260,921 |                     0 |                      0 |
+| 6   | intake-10       |   0/25 |          25 | None                           |  264,898 |                     0 |                      0 |
 
 - Runs 1 to 6 were incomplete. Runs 5 and 6 hit the daily quota and provide no evidence. A seventh run was stopped for the same reason.
 - Separate probes ran 13 of the 25 cases four times each with the final prompt. All 47 returned results matched, including both draft discrepancies, and five were unavailable.
@@ -203,16 +203,29 @@ Runs 1 and 2 were incomplete. The evaluator flagged the unavailable cases as reg
 
 The final version then ran three times per model with the same settings (60 seconds, 12 attempts).
 
-| Model | Run | Passed | Complete | Discrepancies | Unavailable | Total ms | Reported input tokens | Reported output tokens |
-| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: |
-| 3.1 Flash Lite | 1 | 24/25 | Yes | reject-summary | None | 49,444 | 31,491 | 1,794 |
-| 3.1 Flash Lite | 2 | 25/25 | Yes | None | None | 28,973 | 31,491 | 1,682 |
-| 3.1 Flash Lite | 3 | 24/25 | No | None | clarify-ambiguous | 50,669 | 30,171 | 1,512 |
-| 3.5 Flash Lite | 1 | 24/25 | Yes | reject-summary | None | 50,880 | 31,491 | 1,710 |
-| 3.5 Flash Lite | 2 | 23/25 | No | reject-summary | minimum-yes-limit | 41,637 | 30,199 | 1,500 |
-| 3.5 Flash Lite | 3 | 25/25 | Yes | None | None | 22,478 | 31,491 | 1,708 |
+| Model          | Run | Passed | Complete | Discrepancies  | Unavailable       | Total ms | Reported input tokens | Reported output tokens |
+| -------------- | --- | -----: | -------- | -------------- | ----------------- | -------: | --------------------: | ---------------------: |
+| 3.1 Flash Lite | 1   |  24/25 | Yes      | reject-summary | None              |   49,444 |                31,491 |                  1,794 |
+| 3.1 Flash Lite | 2   |  25/25 | Yes      | None           | None              |   28,973 |                31,491 |                  1,682 |
+| 3.1 Flash Lite | 3   |  24/25 | No       | None           | clarify-ambiguous |   50,669 |                30,171 |                  1,512 |
+| 3.5 Flash Lite | 1   |  24/25 | Yes      | reject-summary | None              |   50,880 |                31,491 |                  1,710 |
+| 3.5 Flash Lite | 2   |  23/25 | No       | reject-summary | minimum-yes-limit |   41,637 |                30,199 |                  1,500 |
+| 3.5 Flash Lite | 3   |  25/25 | Yes      | None           | None              |   22,478 |                31,491 |                  1,708 |
 
 - Each model has a new baseline from its complete 25/25 run. The evaluator listed the two unavailable cases as regressions, but they returned no result to compare. No returned result regressed a case except `reject-summary` on 3.5 run 2, which had also failed in run 1.
 - In `reject-summary` the model returned `reject_summary` without `answer: "no"`. Intake accepts either signal as a rejection, so the customer sees the same reply. The prompt was not changed for it. In six more probes per model, 3.5 omitted the answer every time and 3.1 never did in five returned results.
 - Eleven phrases outside the suite ran four times per model with one attempt each. On 3.1, 38 of 43 returned results matched: “Preciso perguntar pro meu sócio” was returned as a product question all four times and “Isso aí, pode mandar” once was not read as an approval. On 3.5, 39 of 40 matched. The remaining result omitted a restated quantity but kept the approval, which has the same effect.
 - With one attempt, 3.1 failed 1 of 44 calls (504) and 3.5 failed 4 of 44 (503, high demand). Median latency was 0.67 and 0.90 seconds.
+
+## Final convergence, 2026-12-25
+
+`/speckit-converge` on commit `14d7e4b` found nothing to append. It checked 10 functional requirements, 7 success criteria, 18 acceptance scenarios, 4 edge cases, the plan decisions, 9 constitution principles and all 97 tasks.
+
+- `make check` passed with 271 offline tests. Extraction and storage were simulated.
+- Seventeen short synthetic conversations ran against live Gemini with in-memory storage and simulated callers. Unavailable calls interrupted some in the first run. The 10 affected conversations were repeated in full, and all 17 reached the expected outcome.
+- `make eval`, `make integration` and the live HTTP restart smoke test were not repeated. Integration last passed in phase 13, before the phase 14 intake changes, and should run before closeout.
+
+Accepted limitations:
+
+- With `require_exact_quantity` enabled, unclear replies to the exact-count question repeat it without a limit. The setting is off by default and will be retired in a later spec.
+- An unclear reply to the sales offer, or a revised count still below the minimum without an answer, receives no reply. A later spec will repeat the offer with a limit.
