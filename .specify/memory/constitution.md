@@ -5,7 +5,13 @@
 ### I. Code quality
 
 - Define observable acceptance cases before implementation.
-- Add automated tests for new behavior.
+- For new behavior and defect fixes, write and run a focused automated test first.
+  Verify it fails for the intended reason, then implement the change and rerun the test.
+- Cover realistic success cases, failures, boundaries and state transitions according to risk.
+- Test how rules interact. Verify which rule takes priority and what must remain true after each
+  action.
+- Use property-based tests when individual examples cannot adequately cover combinations of
+  inputs or sequences of actions.
 - Run routine tests offline without credentials.
 
 ### II. AI evaluation
@@ -103,4 +109,7 @@
 Version 1.2.0 limits convergence tasks to realistic problems and lets the owner accept limitations,
 because repeated convergence kept adding work for unlikely combinations.
 
-**Version**: 1.2.0 | **Ratified**: 2026-12-20 | **Last Amended**: 2026-12-24
+Version 1.3.0 requires test-first development and risk-based coverage because isolated examples
+missed defects when rules interacted across turns.
+
+**Version**: 1.3.0 | **Ratified**: 2026-12-20 | **Last Amended**: 2026-12-26
