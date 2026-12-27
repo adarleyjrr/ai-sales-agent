@@ -1,6 +1,6 @@
 ---
 id: f01
-status: in-progress
+status: verified
 ---
 
 # Conversational intake
@@ -122,4 +122,24 @@ Run `make eval` separately against Gemini. Keep synthetic inputs, prior context 
 ## Closure
 
 <!-- closure:start -->
+
+- Date: 2026-12-26
+- Outcome: Verified a Brazilian Portuguese intake prototype that collects and corrects order details, checks eligibility, requests confirmation and records sales requests in PostgreSQL. Business rules are provisional. No deployment or live sales transfer.
+- Convergence: passed
+- Verification: Clean convergence at 14d7e4b. All 271 offline tests passed with simulated extraction and storage. All five PostgreSQL tests passed over SSH with scripted extraction. Phase 14 development validation passed 25/25 live Gemini cases on gemini-3.5-flash-lite with intake-10.
+- Limitations: The optional exact-count question can repeat indefinitely and is off by default. An unclear sales-offer reply can receive no response. The one-second integration lock wait can time out over SSH.
+- Evidence: specs/001-conversational-intake/verification.md
+
+### Lessons learned
+
+1. Define rule priority, a state table, when each fact or approval expires, and field meanings before writing tasks. Analysis found four high-severity interaction problems despite 100% task coverage.
+2. Keep the business rules readable. Test boundaries, invalid responses, timeouts and sequences of actions for duplicate requests and stale approvals.
+3. Ask whether a finding has occurred and whether another question or a handoff would suffice. Limit convergence rounds by simplifying a spec rule on its second problem. Eight rounds added 48 tasks to the original 49.
+4. Tests enforce the rules supplied to them. Review interactions, maybe run short real conversations early, and simplify rules first because tests cannot identify unnecessary complexity.
+
+## Related reading
+
+- [Shape Up, "Decide When to Stop"](https://basecamp.com/shapeup/3.5-chapter-14): cutting scope to fit the time you want to spend.
+- [Pragmatic Engineer on evals](https://newsletter.pragmaticengineer.com/p/evals): fixing failures seen in real conversations, not imagined ones.
+
 <!-- closure:end -->

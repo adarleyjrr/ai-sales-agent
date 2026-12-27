@@ -229,3 +229,33 @@ Accepted limitations:
 
 - With `require_exact_quantity` enabled, unclear replies to the exact-count question repeat it without a limit. The setting is off by default and will be retired in a later spec.
 - An unclear reply to the sales offer, or a revised count still below the minimum without an answer, receives no reply. A later spec will repeat the offer with a limit.
+
+## Closeout review, 2026-12-26
+
+This prototype uses provisional business rules. Gemini served only for development validation. Pilot approval and deployment remain separate.
+
+- `make check` passed on Python 3.12.4. Ruff and BasedPyright were clean and all 271 offline tests passed with simulated extraction and storage.
+- For SC-006, phase 14 run 3 on `gemini-3.5-flash-lite` with `intake-10` passed 25/25 cases, including the seven original examples. This baseline had no discrepancies or unavailable cases. Earlier runs varied on `reject-summary` as documented above. The model, prompt and cases are unchanged. No Gemini calls, live HTTP restart check or new regression comparison were made at closeout.
+
+### PostgreSQL over SSH
+
+The integration suite uses real PostgreSQL in `intake_test` with scripted extraction. The first attempt failed all five tests when the SSH tunnel destination refused connections. Later the container was healthy and accepted connections on its loopback port. Two subsequent runs passed 4/5 each. Only `test_serialized` failed, first on duplicate submissions and then on two distinct concurrent messages. The second failure exposed the exception hidden by `Unavailable` — `psycopg.errors.LockNotAvailable` (SQLSTATE `55P03`), “canceling statement due to lock timeout”.
+
+The fixture allows one second for the lock. Reported message times over SSH were about 0.7–1 second, leaving little margin while another transaction holds the lock. Timing is a likely contributor. Only the lock timeout was confirmed. A separate 5/5 run on the same code was reported on 2026-12-26.
+
+The final `make integration` run passed all five tests in 32.16 seconds with the original one-second wait and no code changes. The earlier failures show that this test can still time out intermittently.
+
+## Lessons learned
+
+1. Define rule priority, a state table, when each fact or approval expires, and field meanings before writing tasks. Analysis found four high-severity interaction problems despite 100% task coverage.
+2. Keep the business rules readable. Test boundaries, invalid responses, timeouts and sequences of actions for duplicate requests and stale approvals.
+3. Ask whether a finding has occurred and whether another question or a handoff would suffice. Limit convergence rounds by simplifying a spec rule on its second problem. Eight rounds added 48 tasks to the original 49.
+4. Tests enforce the rules supplied to them. Review interactions, maybe run short real conversations early, and simplify rules first because tests cannot identify unnecessary complexity.
+5. Pace live evaluations and record failure causes. Back-to-back calls exceeded the per-minute limit, and “unavailable” concealed the reason.
+
+## Later work
+
+- **First routine fix after closeout.** Pace every evaluation request, including retries, with optional `EVAL_REQUESTS_PER_MINUTE` set to 12 in `.env`. The reported free-tier limits are 15 requests per minute and 500 per day per model. Retry after 1, 2, 4 and 8 seconds with jitter. Stop when the daily quota is exhausted. Distinguish overload, quota and timeout in reports. Then run `make eval` once.
+- **Integration tests.** Raise the lock wait in `integration/conftest.py` from one to two seconds to match the application default. Surface the original exception in test failures.
+- **New application spec.** Retire `require_exact_quantity`. After an unclear sales response, confirm the details and repeat the offer a limited number of times. Support loading a custom policy, simplify adding fields and below-minimum actions, and keep saved conversations readable across settings changes.
+- **Workflow first.** Require risk-based tests in the constitution and trial Hypothesis state-machine tests.
