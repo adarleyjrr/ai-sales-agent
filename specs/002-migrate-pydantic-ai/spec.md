@@ -8,6 +8,15 @@
 
 **Input**: f06 · [Pydantic AI for conversational intake](handoff.md) · [Source revision](source.json)
 
+## Clarifications
+
+### Session 2026-12-27
+
+- Q: If a migration check fails or lacks evidence, which adapter should remain on the migration branch? → A: Keep Pydantic AI as the sole adapter there, report the blocker and leave the main branch unchanged.
+- Q: If a rate limit stops a live run after 24 of 25 cases, how should the missing result be collected? → A: Resume only missing cases under matching evaluation conditions. Preserve completed results and identify resumed cases.
+- Q: How should an invalid structured response after all permitted retries be scored? → A: Count it as a completed failure and a regression if the comparable baseline passed.
+- Q: What rollback documentation should this migration deliver? → A: None. The migration remains isolated on a separate branch.
+
 ## User Scenarios & Testing
 
 ### User Story 1 - Correct and approve an order (Priority: P1)
@@ -54,7 +63,7 @@ The release owner can see what passed, what failed and which evidence is missing
 ### Edge Cases
 
 - **Customer isolation and partial updates** — In an offline test, the model proposes a quantity of 60 supported by the current customer's message and a phone number citing another customer's message. Reject the entire response, leave both saved fields unchanged and reveal no other customer's data.
-- A rate limit after 24 passes leaves the run incomplete. Report it separately from a wrong interpretation.
+- A rate limit after 24 passes leaves the run incomplete. Report it separately from a wrong interpretation. If conditions match, run only the missing case and retain the original 24 passes. If conditions differ, keep the original run incomplete and report the difference.
 - A retry near the overall deadline must respect the remaining time. Exhausting either limit ends the attempt without applying unvalidated changes.
 - Label unavailable measurements explicitly. Never count missing usage as zero.
 
@@ -65,11 +74,11 @@ The release owner can see what passed, what failed and which evidence is missing
 - **FR-001** Preserve the [existing intake contract](../001-conversational-intake/spec.md), including caller-visible inputs and results, saved history, evidence, qualification, approval, access boundaries, takeover and replay behavior.
 - **FR-002** Limit the replacement to interpreting language and returning structured facts and requests through the existing extraction boundary. The application retains control of permissions, business decisions, state changes and storage.
 - **FR-003** Exercise combinations of turns and actions offline with controlled results. Reject malformed data, conflicting operations and unsupported references as a whole. Verify per-call time, total time and retry limits under failures.
-- **FR-004** Before replacing the direct Gemini SDK adapter on the migration branch, run the existing 25 synthetic cases live and save the baseline results by case ID with the commit SHA, model version and evaluation settings. After migration, rerun the same cases with Pydantic AI on that branch. Match the Gemini model, context, instructions, output contract, deadlines, retry limits and scoring. Record any unavoidable differences and their effect on comparability.
-- **FR-005** Compare each run against the same expected outcomes. Show case ID, expectation, both observed outcomes and comparison status in a table. Identify incorrect acceptance and rejection. Flag a regression only when a comparable pass becomes a failure. Classify comparisons with missing evidence as **Incomplete**. Exclude missing evidence from failure and regression counts. Flag incomparable results explicitly and distinguish discrepancies, rate limits, outages, timeouts and incomplete runs.
+- **FR-004** Before replacing the direct Gemini SDK adapter on the migration branch, run the existing 25 synthetic cases live and save the baseline results by case ID with the commit SHA, model version and evaluation settings. After migration, rerun the same cases with Pydantic AI on that branch. Match the Gemini model, context, instructions, output contract, deadlines, retry limits and scoring. Record any unavoidable differences and their effect on comparability. After an interruption, resume only missing case IDs for the same adapter revision and evaluation conditions. Preserve completed outcomes, including failures, and identify resumed cases in the report.
+- **FR-005** Compare each run against the same expected outcomes. Show case ID, expectation, both observed outcomes and comparison status in a table. Identify incorrect acceptance and rejection. An invalid structured response after all permitted retries counts as a completed failure and is ineligible for resumption. Flag a regression whenever a comparable baseline pass becomes a replacement failure, including this case. Classify comparisons with missing evidence as **Incomplete**. Exclude missing evidence from failure and regression counts. Flag incomparable results explicitly and distinguish discrepancies, rate limits, outages, timeouts and incomplete runs.
 - **FR-006** Show a synthetic trace covering model calls and validation. Compare latency and token usage where available. Exclude customer messages, raw provider responses and credentials from traces and reports, including error details.
 - **FR-007** Document how to reproduce both runs from the recorded baseline and migration versions. Assess whether Pydantic Evals makes failures easier to identify on the same cases. Keep the existing suite authoritative.
-- **FR-008** Run the intake acceptance and offline checks with Pydantic AI as the sole intake adapter on the migration branch. Summarize each migration check as passed, failed or missing evidence, with the reason for each gap. Report whether the targets of 25/25 live passes and zero regressions against a complete, comparable baseline were met. The release owner decides acceptance after review.
+- **FR-008** Run the intake acceptance and offline checks with Pydantic AI as the sole intake adapter on the migration branch. Summarize each migration check as passed, failed or missing evidence, with the reason for each gap. Report whether the targets of 25/25 live passes and zero regressions against a complete, comparable baseline were met. If any check fails or lacks evidence after replacement, report the blocker and keep Pydantic AI as the sole intake adapter on the migration branch. The release owner decides acceptance after review.
 
 ### Key Entities
 
@@ -87,7 +96,7 @@ The release owner can see what passed, what failed and which evidence is missing
 
 ## Assumptions
 
-- The migration stays on a separate branch. The saved baseline allows comparison without switching branches or keeping both adapters available at runtime. Merge and rollback decisions are outside this feature.
+- The migration stays on a separate branch. The main branch keeps the direct Gemini SDK as its default throughout verification. The saved baseline allows comparison without switching branches or keeping both adapters available at runtime. Merge decisions, rollback decisions and rollback documentation are outside this feature.
 - Live comparison depends on access to the same model for both runs.
 - Timing and usage inform the decision. No numerical improvement target was specified.
 - Product search, new sales integrations, expanded handoff workflows and WhatsApp remain separate features.
