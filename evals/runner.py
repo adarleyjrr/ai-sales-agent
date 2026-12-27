@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from time import monotonic
 
+from ai_sales_agent.adapters.gemini import GeminiUnavailable
 from ai_sales_agent.models import Context, Exchange, Extraction, Prompt, validate_result
 from ai_sales_agent.ports import Extractor, InvalidExtraction, Unavailable
 
@@ -89,6 +90,8 @@ def run(
                 case, Extraction.model_validate(result.raw)
             )
             validate_result(ctx, result.raw)
+        except GeminiUnavailable as error:
+            row["error"] = error.reason
         except Unavailable:
             row["error"] = "unavailable"
         except (InvalidExtraction, ValueError):
@@ -96,6 +99,8 @@ def run(
         row["elapsed_ms"] = round((monotonic() - start) * 1000)
         row["passed"] = not (row.get("error") or row["unsupported"] or row["mismatch"])
         rows.append(row)
+        if row.get("error") == "daily_quota":
+            break
     comparable = (
         baseline
         and baseline["complete"]

@@ -174,6 +174,33 @@ OPTIONS = {
 SDK_ATTEMPTS = 1
 
 
+class GeminiUnavailable(Unavailable):
+    def __init__(self, reason: str, retryable: bool = True):
+        super().__init__(reason)
+        self.reason = reason
+        self.retryable = retryable
+
+
+def provider_failure(error: Exception) -> GeminiUnavailable:
+    code = getattr(error, "code", None)
+    if isinstance(error, (TimeoutError, httpx2.TimeoutException)) or code in (408, 504):
+        return GeminiUnavailable("timeout")
+    if code == 429:
+        details = str(getattr(error, "details", "")).lower()
+        if any(
+            marker in details
+            for marker in ("perday", "per_day", "per day", "daily quota")
+        ):
+            return GeminiUnavailable("daily_quota")
+        return GeminiUnavailable("quota")
+    if code == 503:
+        return GeminiUnavailable("overload")
+    transient = isinstance(
+        error, (httpx2.NetworkError, httpx2.RemoteProtocolError)
+    ) or code in (500, 502)
+    return GeminiUnavailable("unavailable", retryable=transient)
+
+
 class Gemini:
     def __init__(
         self,
@@ -237,7 +264,7 @@ class Gemini:
         def remaining_ms() -> int:
             left = int((deadline - self.clock()) * 1000)
             if left < 1:
-                raise Unavailable
+                raise GeminiUnavailable("timeout")
             return left
 
         # Put the current message last so earlier exchanges are not read as new input.
@@ -267,22 +294,14 @@ class Gemini:
                 r = future.result(timeout=remaining_ms() / 1000)
             except Exception as error:  # noqa: BLE001 - isolate all SDK errors at the boundary
                 future.cancel()
-                transient = isinstance(
-                    error,
-                    (
-                        TimeoutError,
-                        httpx2.TimeoutException,
-                        httpx2.NetworkError,
-                        httpx2.RemoteProtocolError,
-                    ),
-                ) or getattr(error, "code", None) in (408, 429, 500, 502, 503, 504)
+                failure = provider_failure(error)
                 delay = min(1, 0.2 * 2 ** min(attempt, 3))
                 if (
-                    not transient
+                    not failure.retryable
                     or attempt + 1 >= self.attempts
                     or self.clock() + delay >= deadline
                 ):
-                    break
+                    raise failure from None
                 self.sleep(delay)
                 continue
             try:

@@ -15,6 +15,10 @@ uv pip compile --python-version 3.12 --universal requirements/runtime.txt requir
 - `make integration` runs the PostgreSQL tests against `intake_test` through an SSH tunnel. It reads INTAKE_SSH_HOST, an isolated TEST_DATABASE_URL and a separate DATABASE_URL from private .env. See [database setup](docs/homeserver.md).
 - `make eval` reads private .env and runs the synthetic Gemini cases in `evals/cases.json` with network access. Provider charges may apply.
 
+Set `EVAL_REQUESTS_PER_MINUTE=12` in the private `.env` to space evaluation attempts at least five seconds apart within a run. Use a positive integer or omit the setting to disable pacing. Each attempt has its own `GEMINI_TIMEOUT_SECONDS` budget. Evaluations retry transient failures after 1, 2, 4 and 8 seconds plus up to one second of jitter, waiting longer if pacing requires it. The service's `GEMINI_MAX_ATTEMPTS` setting applies only to the service.
+
+A reported daily quota exhaustion stops the run. Check `.evals/latest.json` for the attempt count, shortest start interval and failure categories, including failures that recovered on retry. Case elapsed times include pacing and retry waits.
+
 For live use supply GEMINI_API_KEY and an explicit GEMINI_MODEL privately. The service also needs DATABASE_URL and INTAKE_SERVICE_TOKEN. Use positive integers for GEMINI_TIMEOUT_SECONDS (10 total), GEMINI_MAX_ATTEMPTS (1 including first), INTAKE_LOCK_TIMEOUT_SECONDS (2) and INTAKE_TIMEOUT_SECONDS (20 for the entire message or operator command, including database work and extraction). The shorter remaining limit applies at each step. Retry an unavailable operation with the original ID. Start behind a protected tunnel with
 `uv run --no-project --env-file .env python -m uvicorn ai_sales_agent.api:app --app-dir src --host 127.0.0.1 --no-access-log`. Never expose the endpoint publicly.
 

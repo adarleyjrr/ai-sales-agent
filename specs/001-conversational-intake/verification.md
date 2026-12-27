@@ -253,9 +253,16 @@ The final `make integration` run passed all five tests in 32.16 seconds with the
 4. Tests enforce the rules supplied to them. Review interactions, maybe run short real conversations early, and simplify rules first because tests cannot identify unnecessary complexity.
 5. Pace live evaluations and record failure causes. Back-to-back calls exceeded the per-minute limit, and “unavailable” concealed the reason.
 
+## Evaluation pacing follow-up, 2026-12-26
+
+The reported free-tier limits were 15 requests per minute and 500 per day per model. With optional `EVAL_REQUESTS_PER_MINUTE=12`, one live `make eval` run on `gemini-3.5-flash-lite` with `intake-10` completed all 25 cases in 121.21 seconds. The shortest gap between attempt starts was 5.00009 seconds. All 25 requests returned without retries or provider failures.
+
+The command failed with 24/25 passing. Compared with the previous complete baseline, only `reject-summary` regressed on the `answer` signal. This discrepancy also occurred in phase 14. The prompt and evaluation expectations were unchanged.
+
+`make check` passed with 281 offline tests. Simulated failures covered overload, quota, timeout, stopping on daily quota exhaustion and pacing retries with 1, 2, 4 and 8 seconds of backoff plus jitter. Storage and migrations were unchanged, so PostgreSQL integration tests were not repeated.
+
 ## Later work
 
-- **First routine fix after closeout.** Pace every evaluation request, including retries, with optional `EVAL_REQUESTS_PER_MINUTE` set to 12 in `.env`. The reported free-tier limits are 15 requests per minute and 500 per day per model. Retry after 1, 2, 4 and 8 seconds with jitter. Stop when the daily quota is exhausted. Distinguish overload, quota and timeout in reports. Then run `make eval` once.
 - **Integration tests.** Raise the lock wait in `integration/conftest.py` from one to two seconds to match the application default. Surface the original exception in test failures.
 - **New application spec.** Retire `require_exact_quantity`. After an unclear sales response, confirm the details and repeat the offer a limited number of times. Support loading a custom policy, simplify adding fields and below-minimum actions, and keep saved conversations readable across settings changes.
 - **Workflow first.** Require risk-based tests in the constitution and trial Hypothesis state-machine tests.
