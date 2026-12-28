@@ -1,0 +1,77 @@
+# Implementation plan for the Pydantic AI intake migration
+
+**Git branch** `feat/pydantic-migration` · **Spec Kit feature** `002-migrate-pydantic-ai` · **Date** 2026-12-27 · [Specification](spec.md)
+
+## Summary
+
+Replace direct Gemini generation behind the existing synchronous extractor. Use one Pydantic AI model request per attempt with Gemini native JSON output. Preserve the Portuguese intake contract, existing records and Python decisions. The release owner reviews a fresh direct baseline and a separate replacement run on the same 25 cases.
+
+The [December clarifications](spec.md#clarifications) govern branch behavior. After replacement, Pydantic AI remains the sole intake adapter on this branch even when evidence is incomplete or checks fail. Report blockers and keep the feature open. Leave `main` unchanged. Merge, rollback documentation and deployment are outside scope.
+
+## Technical context
+
+| Area | Design |
+| --- | --- |
+| Language, platform and project | Python 3.12 internal FastAPI service on Uvicorn. Existing local development and Linux home server environment. |
+| Runtime dependencies | Pydantic v2, Pydantic AI Slim with Google support, Google GenAI client configuration, HTTPX2, OpenTelemetry API and psycopg 3. [Research](research.md#dependency-feasibility) records candidate exact pins and the isolated resolution check. |
+| Storage | Existing PostgreSQL on Supabase and Docker. Keep record version 1 and transaction boundaries. Use ignored local files for synthetic run evidence. No migrations. |
+| Testing | Ruff, BasedPyright, pytest, pytest-socket, Hypothesis and simulated HTTP transport offline. Separate PostgreSQL checks and live Gemini evaluation. Pydantic Evals and OpenTelemetry SDK are development dependencies. |
+| Performance | Preserve default 10 s extraction, one attempt, 2 s lock and 20 s operation limits. Check the remaining budget before each call. Measure elapsed time and comparable token counters without an improvement threshold. |
+| Constraints | One model, one versioned prompt, one output contract and one scorer across both runs. No tools, semantic parsing in application code, sensitive diagnostics or extra business actions. |
+| Scope | One message endpoint, existing operator command, one production extractor at a time, two recorded revisions and 25 canonical cases. Exclude product retrieval, CRM, new handoff flows and WhatsApp. |
+
+## Constitution check
+
+Against [constitution v1.3.0](../../.specify/memory/constitution.md). Both columns assess design readiness. Implementation and delivery evidence are outstanding.
+
+| Principle | Before research | After Phase 1 design |
+| --- | --- | --- |
+| I. Code quality | Pass. Three stories define observable outcomes and edge cases. | Pass. [Quickstart](quickstart.md) requires failing focused tests first, deterministic priority cases and generated sequences offline. |
+| II. AI evaluation | Pass. Separate live interpretation and controlled behavior. | Pass. [Comparison](contracts/comparison.md) preserves the scorer, both error directions, comparable pairs and incomplete evidence. |
+| III. Factual accuracy | Pass. No new product claims or live business lookups. | Pass. Link accepted facts to customer messages, check verbatim support, preserve uncertainty and save unsupported questions. |
+| IV. Tool execution | Pass. The model proposes facts and requests only. | Pass. No tools, application authorization before replay, atomic requests and operator-only resume. |
+| V. Data protection | Pass. Owner isolation and synthetic evidence are explicit. | Pass. Scoped context, foreign-owner denial, allowlisted local traces and error-path disclosure checks. |
+| VI. Natural-language interpretation | Pass. Gemini alone interprets Portuguese. | Pass. Python validates types, exact spans and structured conflicts. Interpretation discrepancies require observed model output. |
+| VII. Business logic | Pass. The existing policy remains authoritative. | Pass. [Transition priority](data-model.md#transition-priority) preserves correction, approval, escalation and replay rules. |
+| VIII. Model interfaces | Pass. Keep the extractor boundary and strict result. | Pass. [Intake contract](contracts/intake.md) validates the entire response before changes and versions instructions, schema and configuration. |
+| IX. State and reliability | Pass. Application state and transaction ownership stay in place. | Pass. Bound waits, count transport attempts, reject late results and retain completed evaluation outcomes. |
+
+Both design gates pass without exceptions. No unresolved design questions remain. Actual retry counts, model scores and trace contents require verification on the implementation revisions.
+
+## Design and verification order
+
+1. **Preserve the baseline (FR-004/005, SC-003).** Extend the existing runner's evidence capture and failure accounting while the direct adapter is installed. Freeze the 25 cases, scorer and effective settings. Collect the live baseline at a reproducible, reviewed commit before replacing the adapter. Keep missing results visible and resume only missing IDs under matching conditions.
+2. **Replace the provider path (FR-001–003, SC-001/002).** Use Pydantic AI's direct API and an HTTP response hook to retain full candidate and safety checks. Preserve `Extractor`, `Completion`, application validation and the service's deadlines. Remove direct generation and update SDK-specific test doubles. Verify startup and saved-conversation flows through the actual adapter with simulated transport. Exercise generated interleavings of corrections, duplicate IDs, foreign callers, takeover, resume and failures. Compare state and action counts after each step.
+3. **Review evidence (FR-004–008, SC-003/004).** Record the replacement revision, run intake and offline checks, then collect live results separately. Join the two records by case ID. Assess Pydantic Evals on the saved outcomes, inspect a local synthetic trace and explain any differences. Report 25/25 replacement passes and zero regressions as separate targets. Flag missing, failed or incomparable evidence for the owner.
+
+## Project structure
+
+### Documentation
+
+- [research.md](research.md) records decisions, alternatives and simulated compatibility probes.
+- [data-model.md](data-model.md) defines application invariants and local evaluation records.
+- [contracts/intake.md](contracts/intake.md) covers callers, extractor validation and limits.
+- [contracts/comparison.md](contracts/comparison.md) defines collection, resumption and owner reporting.
+- [quickstart.md](quickstart.md) gives validation scenarios and reproduction commands.
+
+### Source code at the repository root
+
+```text
+src/ai_sales_agent/
+├── api.py, ports.py                 composition, limits and synchronous interfaces
+├── intake.py, models.py, policy.py  preserved validation, state and decisions
+└── adapters/
+    ├── gemini.py                    replace provider calls in place
+    └── postgres.py                  unchanged transaction and storage adapter
+evals/
+├── cases.json                       unchanged synthetic corpus
+├── requests.py, runner.py           scheduling, scoring and attempt accounting
+├── test_live_extraction.py          make eval entry point
+└── evidence.py, report.py           proposed checkpoints and offline reporting
+tests/                               existing suites plus test_migration.py and test_comparison.py
+integration/                         PostgreSQL checks against intake_test
+requirements/                        runtime.txt, dev.txt and locked.txt
+README.md                            evaluation and reproduction instructions
+```
+
+Keep framework and Google types inside the provider integration. Keep evidence collection outside business records. Retain the current Make targets. This plan ends at Phase 1 for review before task generation and consistency analysis.
