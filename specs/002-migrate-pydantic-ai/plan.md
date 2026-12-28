@@ -56,22 +56,42 @@ Both design gates pass without exceptions. No unresolved design questions remain
 
 ### Source code at the repository root
 
+This layout follows the existing repository. The labels show the planned scope of the migration.
+
 ```text
 src/ai_sales_agent/
-├── api.py, ports.py                 composition, limits and synchronous interfaces
-├── intake.py, models.py, policy.py  preserved validation, state and decisions
+├── api.py                           FastAPI wiring and runtime limits (unchanged)
+├── ports.py                         extractor and storage interfaces (unchanged)
+├── intake.py                        turn processing and operator actions (unchanged)
+├── models.py                        records and extraction validation (unchanged)
+├── policy.py                        qualification and business rules (unchanged)
+├── replies.py                       Portuguese reply formatting (unchanged)
 └── adapters/
-    ├── gemini.py                    replace provider calls in place
-    └── postgres.py                  unchanged transaction and storage adapter
+    ├── gemini.py                    Gemini calls through Pydantic AI (modified)
+    └── postgres.py                  database access, locks and transactions (unchanged)
+supabase/
+├── config.toml                      Supabase configuration (unchanged)
+└── migrations/                      versioned SQL schema and grants (unchanged)
 evals/
-├── cases.json                       unchanged synthetic corpus
-├── requests.py, runner.py           scheduling, scoring and attempt accounting
-├── test_live_extraction.py          make eval entry point
-└── evidence.py, report.py           proposed checkpoints and offline reporting
-tests/                               existing suites plus test_migration.py and test_comparison.py
-integration/                         PostgreSQL checks against intake_test
-requirements/                        runtime.txt, dev.txt and locked.txt
-README.md                            evaluation and reproduction instructions
+├── cases.json                       25 synthetic cases and expectations (unchanged)
+├── requests.py                      pacing and retry schedule (unchanged)
+├── runner.py                        outcome accounting, same scoring rules (modified)
+├── test_live_extraction.py          run capture and resume via make eval (modified)
+└── evidence.py, report.py           checkpoints and offline reporting (new)
+tests/
+├── test_gemini.py, test_turns.py    provider and deadline checks (modified)
+├── test_eval_requests.py            simulated provider requests (modified)
+├── test_evaluation.py               outcome and completeness checks (modified)
+├── test_migration.py                intake sequences and adapter compatibility (new)
+└── test_comparison.py               comparison and reporting checks (new)
+integration/                         PostgreSQL checks against intake_test (unchanged)
+requirements/                        runtime.txt, dev.txt and locked.txt (modified)
+docs/homeserver.md                   database and server setup (unchanged)
+Makefile                             setup, checks and evaluation targets (unchanged)
+pyproject.toml                       lint, typing and pytest settings (unchanged)
+README.md                            evaluation and reproduction instructions (modified)
 ```
+
+The PostgreSQL adapter reads and writes the tables defined by the SQL migrations under `supabase/`. The Gemini replacement keeps the same extractor interface, so neither the database schema nor the storage adapter needs to change. Existing offline tests omitted from the tree remain unchanged and still run under `make check`.
 
 Keep framework and Google types inside the provider integration. Keep evidence collection outside business records. Retain the current Make targets. This plan ends at Phase 1 for review before task generation and consistency analysis.
