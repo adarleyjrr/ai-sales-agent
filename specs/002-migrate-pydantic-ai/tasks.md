@@ -37,8 +37,8 @@ description: "Implementation tasks for the Pydantic AI intake migration"
 
 ### Baseline checkpoint
 
-- [ ] T013 Run `make format` and `make check` with the direct path in `src/ai_sales_agent/adapters/gemini.py`. Present the evidence-capture changes unstaged for review. Before live collection verify a clean, reviewed commit with `git status --short` and record `git rev-parse HEAD` per `specs/002-migrate-pydantic-ai/quickstart.md`.
-- [ ] T014 Run `EVAL_RUN_ID=direct-002 make eval` separately. Inspect `.evals/direct-002/manifest.json` and `.evals/direct-002/results.json` for revision, requested model ID, settings, available returned versions and all 25 distinct terminal outcomes with the expected local evidence. Resume missing IDs only with `EVAL_RUN_ID=direct-002 EVAL_RESUME=1 make eval` under matching conditions. Preserve discrepancies and report any unresolved gap.
+- [X] T013 Run `make format` and `make check` with the direct path in `src/ai_sales_agent/adapters/gemini.py`. Present the evidence-capture changes unstaged for review. Before live collection verify a clean, reviewed commit with `git status --short` and record `git rev-parse HEAD` per `specs/002-migrate-pydantic-ai/quickstart.md`.
+- [X] T014 Run `EVAL_RUN_ID=direct-002 make eval` separately. Inspect `.evals/direct-002/manifest.json` and `.evals/direct-002/results.json` for revision, requested model ID, settings, available returned versions and all 25 distinct terminal outcomes with the expected local evidence. Resume missing IDs only with `EVAL_RUN_ID=direct-002 EVAL_RESUME=1 make eval` under matching conditions. Preserve discrepancies and report any unresolved gap.
 
 **Checkpoint** — A complete baseline may contain failures. If it remains incomplete, stop before replacement and report the missing IDs and cause. Keep the original evidence. Historical results cannot fill a gap.
 
