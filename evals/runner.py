@@ -1,7 +1,17 @@
 import hashlib
 import inspect
 import json
+import time
+from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+
+from opentelemetry import trace
+from opentelemetry.context import Context as SpanContext
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 
 from ai_sales_agent.adapters.gemini import GeminiUnavailable, version
 from ai_sales_agent.models import (
@@ -14,7 +24,15 @@ from ai_sales_agent.models import (
 )
 from ai_sales_agent.ports import InvalidExtraction, Unavailable
 
-from .evidence import Attempt, Capture, CaseOutcome, EvidenceError, Results
+from .evidence import (
+    Attempt,
+    Capture,
+    CaseOutcome,
+    EvidenceError,
+    Results,
+    Trace,
+    TraceSpan,
+)
 from .requests import EvaluationRequests
 
 source = Path(__file__).with_name("cases.json").read_bytes()
@@ -116,8 +134,98 @@ def verify_scores(results: Results):
         raise EvidenceError(f"inconsistent score for {row.case_id}")
 
 
+class Tracing:
+    """In-memory spans for one session, built only from saved safe values.
+
+    The provider is never registered globally, so no library adds spans and
+    nothing is exported.
+    """
+
+    def __init__(self):
+        self.exporter = InMemorySpanExporter()
+        provider = TracerProvider(sampler=ALWAYS_ON, shutdown_on_exit=False)
+        provider.add_span_processor(SimpleSpanProcessor(self.exporter))
+        self.tracer = provider.get_tracer("evals")
+        self.offset = 0
+        self.root = trace.INVALID_SPAN
+        self.outcome = "interrupted"
+
+    def at(self, seconds: float) -> int:
+        """Place a reading of the scheduler's clock on the wall clock."""
+        return self.offset + round(seconds * 1e9)
+
+    @contextmanager
+    def case(self, key: str, clock: Callable[[], float]):
+        self.offset = 0
+        self.offset = time.time_ns() - self.at(clock())
+        # An empty context keeps any ambient span out of the relationships.
+        self.root = self.tracer.start_span(
+            "case",
+            SpanContext(),
+            attributes={"case_id": key},
+            start_time=self.at(clock()),
+            record_exception=False,
+            set_status_on_exception=False,
+        )
+        self.outcome = "interrupted"
+        try:
+            yield
+        except BaseException:
+            self.outcome = "interrupted"
+            raise
+        finally:
+            self.root.set_attribute("outcome", self.outcome)
+            self.root.end(self.at(clock()))
+
+    def child(self, stage: str, attempt: Attempt, outcome: str, start, end, **counts):
+        self.outcome = attempt.reason
+        attributes = {
+            "case_id": attempt.case_id,
+            "attempt": attempt.sequence,
+            "outcome": outcome,
+            **{k: v for k, v in counts.items() if v is not None},
+        }
+        self.tracer.start_span(
+            stage,
+            trace.set_span_in_context(self.root, SpanContext()),
+            attributes=attributes,
+            start_time=self.at(start),
+            record_exception=False,
+            set_status_on_exception=False,
+        ).end(self.at(end))
+
+    def projection(self) -> Trace:
+        spans = []
+        for span in self.exporter.get_finished_spans():
+            values = dict(span.attributes or {})
+            context = span.get_span_context()
+            assert context and span.start_time and span.end_time
+            spans.append(
+                TraceSpan.model_validate(
+                    {
+                        "case_id": values["case_id"],
+                        "span_id": trace.format_span_id(context.span_id),
+                        "parent_id": trace.format_span_id(span.parent.span_id)
+                        if span.parent
+                        else None,
+                        "stage": span.name,
+                        "attempt": values.get("attempt"),
+                        "outcome": values["outcome"],
+                        "elapsed_ms": round((span.end_time - span.start_time) / 1e6),
+                        "prompt_tokens": values.get("prompt_tokens"),
+                        "candidate_tokens": values.get("candidate_tokens"),
+                    }
+                )
+            )
+        return Trace(spans=spans)
+
+
 def run_case(
-    requests: EvaluationRequests, case, results: Results, capture: Capture | None
+    requests: EvaluationRequests,
+    case,
+    results: Results,
+    capture: Capture | None,
+    tracing: Tracing | None = None,
 ) -> Results:
     key = case["id"]
     session = capture.session if capture else 1
@@ -165,6 +273,18 @@ def run_case(
         results = Results(attempts=[*results.attempts, attempt], outcomes=outcomes)
         if capture:
             capture.save(results)
+        if tracing:
+            tracing.child(
+                "attempt",
+                attempt,
+                invalid if invalid == "invalid_response" else reason,
+                requests.starts[-1],
+                call_end,
+                prompt_tokens=attempt.prompt_tokens,
+                candidate_tokens=attempt.candidate_tokens,
+            )
+            if extraction is not None or invalid == "validation":
+                tracing.child("validation", attempt, invalid or reason, call_end, end)
         # A new interval begins before any backoff or pacing sleep.
         started = requests.clock()
 
@@ -200,13 +320,18 @@ def run_case(
     return results
 
 
-def run(requests: EvaluationRequests, capture: Capture | None = None) -> Results:
+def run(
+    requests: EvaluationRequests,
+    capture: Capture | None = None,
+    tracing: Tracing | None = None,
+) -> Results:
     results = capture.results if capture else Results(attempts=[], outcomes=[])
     completed = {o.case_id for o in results.outcomes}
     for case in cases:
         if case["id"] in completed:
             continue
-        results = run_case(requests, case, results, capture)
+        with tracing.case(case["id"], requests.clock) if tracing else nullcontext():
+            results = run_case(requests, case, results, capture, tracing)
         if results.attempts[-1].reason == "daily_quota":
             break
     return results

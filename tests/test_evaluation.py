@@ -1,12 +1,16 @@
 import json
+import logging
+from unittest.mock import Mock
 
+import httpx2
 import pytest
 
-from ai_sales_agent.ports import Unavailable
+from ai_sales_agent.adapters.gemini import Gemini, GeminiUnavailable
+from ai_sales_agent.ports import InvalidExtraction, Unavailable
 from evals.requests import EvaluationRequests
 from evals.runner import cases, run
 
-from .fakes import Script, change, output
+from .fakes import Script, Wire, change, envelope, output
 
 
 def scripted(c):
@@ -203,8 +207,6 @@ def test_evidence_from_earlier_exchange_is_invalid(id):
 
 
 def test_versions(monkeypatch):
-    from ai_sales_agent.adapters.gemini import Gemini
-
     a = Gemini("private", "test")
     b = Gemini("private", "test", attempts=2)
     assert a.config_version != b.config_version
@@ -214,3 +216,129 @@ def test_versions(monkeypatch):
     )
     assert a.schema_version != Gemini("private", "test").schema_version
     assert "private" not in a.config_version
+
+
+SENTINEL = "sigilosa"
+
+
+@pytest.fixture
+def traced():
+    """Collect spans the way the live entry point does."""
+    from evals.runner import Tracing
+
+    return Tracing()
+
+
+def spans(traced):
+    return [s.model_dump() for s in traced.projection().spans]
+
+
+def test_trace_links_case_attempts_and_validation(traced):
+    now = Mock(return_value=0.0)
+
+    def sleep(seconds):
+        now.return_value += seconds
+
+    class Recovering(Fixture):
+        def extract(self, context, *, observation=None):
+            now.return_value += 0.5
+            if context.text == cases[0]["text"] and not self.calls:
+                self.calls.append(context)
+                raise GeminiUnavailable("overload")
+            done = super().extract(context, observation=observation)
+            return done.model_copy(update={"input_tokens": 20, "output_tokens": 0})
+
+    stale = change("city", None, "ambiguous", "Campinas ou talvez Santos")
+    client = Recovering(
+        **{"clarify-unknown": output(stale), "aprons": InvalidExtraction(SENTINEL)}
+    )
+    requests = EvaluationRequests(client, None, now, sleep, lambda: 0.25)
+    result = run(requests, tracing=traced)
+    assert result.complete and result.passed == 23
+
+    rows = spans(traced)
+    roots = [r for r in rows if r["stage"] == "case"]
+    assert [r["case_id"] for r in roots] == [c["id"] for c in cases]
+    assert all(r["parent_id"] is None for r in roots)
+    assert len({r["span_id"] for r in rows}) == len(rows)
+    by_case = {
+        r["case_id"]: [x for x in rows if x["parent_id"] == r["span_id"]] for r in roots
+    }
+    assert sum(map(len, by_case.values())) + len(roots) == len(rows)
+
+    def brief(key):
+        return [
+            (r["stage"], r["attempt"], r["outcome"], r["elapsed_ms"])
+            for r in by_case[key]
+        ]
+
+    assert brief("uniforms") == [
+        ("attempt", 1, "overload", 500),
+        ("attempt", 2, "passed", 500),
+        ("validation", 2, "passed", 0),
+    ]
+    # The case spans the retry wait that the attempts exclude.
+    assert roots[0]["elapsed_ms"] == 2250 and roots[0]["outcome"] == "passed"
+    # The adapter rejected this response, so application validation never ran.
+    assert brief("aprons") == [("attempt", 1, "invalid_response", 500)]
+    assert brief("clarify-unknown")[-1][:3] == ("validation", 1, "validation")
+    measured = by_case["uniforms"][1]
+    assert (measured["prompt_tokens"], measured["candidate_tokens"]) == (20, 0)
+    assert by_case["uniforms"][0]["prompt_tokens"] is None
+
+
+def test_trace_and_logs_exclude_content_on_every_path(traced, caplog, capsys):
+    caplog.set_level(logging.DEBUG)
+    text = cases[0]["text"]
+    bodies = [
+        (503, {"error": {"message": SENTINEL}}),
+        (429, {"error": {"message": SENTINEL}}),
+        envelope(SENTINEL, modelVersion=SENTINEL, responseId=SENTINEL),
+        envelope(output(questions=[SENTINEL])),
+        envelope(scripted(cases[2])),
+        RuntimeError(SENTINEL),
+        httpx2.ReadTimeout(SENTINEL),
+        (429, {"error": {"message": SENTINEL + " daily quota"}}),
+    ]
+    client = Gemini.live(SENTINEL, "gemini-test", 10, 1)
+    client.transport = Wire(*bodies)
+    result = run(EvaluationRequests(client, None, sleep=lambda _: None), tracing=traced)
+    assert result.passed == 1 and len(client.transport.requests) == 8
+    raw = [
+        (dict(s.attributes or {}), s.events, s.status.description, s.links)
+        for s in traced.exporter.get_finished_spans()
+    ]
+    assert raw and not any(
+        events or description or links for _, events, description, links in raw
+    )
+    shown = traced.projection().model_dump_json() + str(raw) + caplog.text
+    shown += "".join(capsys.readouterr()) + json.dumps(result.summary())
+    for value in (SENTINEL, text, "Campinas", "Santos", "cinquenta"):
+        assert value not in shown
+    # Only a validated extraction in local results may keep synthetic text.
+    assert SENTINEL not in result.model_dump_json()
+    assert "Campinas" in result.model_dump_json()
+
+
+def test_tracing_leaves_scores_and_requests_unchanged(traced):
+    plain, observed = Fixture(), Fixture()
+    first = run(EvaluationRequests(plain, None, lambda: 0.0))
+    second = run(EvaluationRequests(observed, None, lambda: 0.0), tracing=traced)
+    assert first == second and plain.calls == observed.calls
+
+
+def test_interrupted_case_still_closes_its_span(traced):
+    class Interrupted(Fixture):
+        def extract(self, context, *, observation=None):
+            if len(self.calls) == 1:
+                raise KeyboardInterrupt
+            return super().extract(context, observation=observation)
+
+    with pytest.raises(KeyboardInterrupt):
+        run(EvaluationRequests(Interrupted(), None), tracing=traced)
+    last = spans(traced)[-1]
+    assert (last["case_id"], last["stage"], last["outcome"]) == (
+        cases[1]["id"],
+        "case",
+        "interrupted",
+    )

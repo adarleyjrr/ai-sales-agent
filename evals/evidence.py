@@ -68,7 +68,7 @@ class RunManifest(Record):
     prompt_digest: Digest
     context_encoder_digest: Digest
     schema_digest: Digest
-    model_options: dict[str, str | dict[str, bool]]
+    model_options: dict[str, str | list[str] | dict[str, bool]]
     scorer_version: Digest
     limits: Limits
     pacing: Pacing
@@ -149,6 +149,8 @@ Category = Literal[
     "uncertainty",
 ]
 Claim = FieldName | Literal["answer", "intent", "questions", "exact_count"]
+Rejection = Literal["validation", "invalid_response"]
+SpanId = Annotated[str, Field(pattern=r"^[a-f0-9]{16}$")]
 TERMINAL = ("passed", "discrepancy", "invalid_extraction")
 
 
@@ -170,10 +172,28 @@ class CaseOutcome(Record):
     extraction: Extraction | None
     mismatch: dict[Category, list[Claim]]
     unsupported: list[Claim]
-    invalid_output: Literal["validation", "invalid_response"] | None
+    invalid_output: Rejection | None
     elapsed_ms: NonNegativeInt
     attempt_numbers: list[PositiveInt]
     resumed: bool
+
+
+class TraceSpan(Record):
+    """The only span data that leaves memory. It has no field for content."""
+
+    case_id: str
+    span_id: SpanId
+    parent_id: SpanId | None
+    stage: Literal["case", "attempt", "validation"]
+    attempt: PositiveInt | None
+    outcome: Status | Failure | Rejection | Literal["interrupted"]
+    elapsed_ms: NonNegativeInt
+    prompt_tokens: NonNegativeInt | None
+    candidate_tokens: NonNegativeInt | None
+
+
+class Trace(Record):
+    spans: list[TraceSpan]
 
 
 class Results(Record):
@@ -201,8 +221,7 @@ class Results(Record):
     def history(self, case_id: str):
         return [a for a in self.attempts if a.case_id == case_id]
 
-    def validate_history(self, conditions: RunManifest):
-        ids = conditions.ordered_ids
+    def validate_history(self, ids: list[str], retries: int):
         if any(r.case_id not in ids for r in [*self.attempts, *self.outcomes]):
             raise EvidenceError("inconsistent case IDs")
         previous = None
@@ -234,9 +253,7 @@ class Results(Record):
             if any(a.reason in TERMINAL for a in history[:-1]):
                 raise invalid
             for session in {a.session for a in history}:
-                if sum(a.session == session for a in history) > 1 + len(
-                    conditions.retry_settings.delays_seconds
-                ):
+                if sum(a.session == session for a in history) > 1 + retries:
                     raise invalid
             terminal = bool(history and history[-1].reason in TERMINAL)
             if len(outcomes) != int(terminal):
@@ -287,20 +304,29 @@ class Capture:
             else (2 if resume else 1)
         )
 
-    def save(self, results: Results):
+    def replace(self, name: str, record: Record):
         # The temporary file and destination share a filesystem. Recovery reads
-        # only results.json, including after a process dies before the rename.
+        # only the final name, including after a process dies before the rename.
         with NamedTemporaryFile(dir=self.folder, delete=False) as tmp:
             path = Path(tmp.name)
             try:
-                tmp.write(results.model_dump_json().encode())
+                tmp.write(record.model_dump_json().encode())
                 tmp.flush()
                 os.fsync(tmp.fileno())
                 tmp.close()
-                os.replace(path, self.folder / "results.json")
+                os.replace(path, self.folder / name)
             finally:
                 path.unlink(missing_ok=True)
+
+    def save(self, results: Results):
+        self.replace("results.json", results)
         self.results = results
+
+    def save_trace(self, trace: Trace):
+        """Append this session's spans to those of the sessions it resumes."""
+        path = self.folder / "trace.json"
+        earlier = read_record(path, Trace).spans if path.exists() else []
+        self.replace("trace.json", Trace(spans=[*earlier, *trace.spans]))
 
 
 @contextmanager
@@ -334,7 +360,9 @@ def capture(conditions: RunManifest, *, resume: bool = False):
             if changed:
                 raise EvidenceError("different conditions: " + ", ".join(changed))
             results = read_record(folder / "results.json", Results)
-            results.validate_history(conditions)
+            results.validate_history(
+                conditions.ordered_ids, len(conditions.retry_settings.delays_seconds)
+            )
             verify_scores(results)
             writer = Capture(folder, results, True)
         else:

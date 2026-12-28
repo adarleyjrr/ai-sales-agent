@@ -1,4 +1,6 @@
 from copy import deepcopy
+from functools import wraps
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -9,7 +11,7 @@ from ai_sales_agent.intake import process_message
 from ai_sales_agent.models import PublicLead, PublicQuantity
 from ai_sales_agent.ports import Caller, Forbidden, InvalidExtraction, Unavailable
 
-from .fakes import Chat, Records, change, facts
+from .fakes import Chat, Memory, Records, Wire, change, envelope, facts, output
 
 
 def restarted(chat):
@@ -164,25 +166,182 @@ def test_minimum_conflict_rolls_back_then_accepts_estimate(chat, answer):
     assert r.lead.city == "Campinas"
 
 
-def test_expired_operation_skips_provider_and_allows_retry(chat, monkeypatch):
+def live(wire, **kwargs):
+    return Gemini("synthetic-key", "gemini-test", transport=wire, **kwargs)
+
+
+def approve(chat, extractor, mid="retry"):
+    return process_message(
+        chat.store, extractor, chat.policy, chat.caller, chat.id, mid, "sim"
+    )
+
+
+@pytest.fixture
+def clock(chat, monkeypatch):
+    chat.send(*facts, change("quantity", 20))
+    clock = Mock(return_value=0.0)
+    monkeypatch.setattr(ports, "monotonic", clock)
+    return clock
+
+
+def slow(clock, original, seconds):
+    """Consume operation time before a storage step, once."""
+    pending = [seconds]
+
+    @wraps(original)
+    def step(*args, **kwargs):
+        clock.return_value += pending.pop() if pending else 0
+        return original(*args, **kwargs)
+
+    return step
+
+
+@pytest.mark.parametrize("stage", ["lock", "history"])
+def test_expired_operation_sends_nothing_and_allows_retry(
+    chat, clock, monkeypatch, stage
+):
+    before = deepcopy(chat.records)
+    wire = Wire(envelope(output(answer="yes")))
+    owner, name = (Memory, "lock") if stage == "lock" else (Records, "history")
+    monkeypatch.setattr(owner, name, slow(clock, getattr(owner, name), 20))
+    with pytest.raises(Unavailable):
+        approve(chat, live(wire, clock=clock))
+    assert not wire.requests and chat.records == before
+    assert approve(chat, live(wire, clock=clock)).status == "confirmed"
+    assert len(wire.requests) == 1
+
+
+def test_storage_time_shrinks_the_extraction_budget(chat, clock, monkeypatch):
+    monkeypatch.setattr(Memory, "lock", slow(clock, Memory.lock, 9))
+    monkeypatch.setattr(Records, "history", slow(clock, Records.history, 4))
+    wire = Wire(envelope(output(answer="yes")))
+    assert approve(chat, live(wire, clock=clock)).status == "confirmed"
+    assert wire.timeouts == [7]
+
+
+@pytest.mark.parametrize("body", [envelope("{"), envelope(output(answer="yes"))])
+def test_expiry_during_extraction_precedes_invalid_output(chat, clock, body):
+    before = deepcopy(chat.records)
+
+    def late(request):
+        clock.return_value += 10
+        return body
+
+    wire = Wire(late, envelope(output(answer="yes")))
+    with pytest.raises(Unavailable):
+        approve(chat, live(wire, clock=clock))
+    assert chat.records == before
+    assert approve(chat, live(wire, clock=clock)).status == "confirmed"
+
+
+def test_expiry_after_extraction_rolls_back(chat, clock, monkeypatch):
+    before = deepcopy(chat.records)
+    wire = Wire(envelope(output(answer="yes")))
+    with monkeypatch.context() as patch:
+        patch.setattr(Records, "save", slow(clock, Records.save, 20))
+        with pytest.raises(Unavailable):
+            approve(chat, live(wire, clock=clock))
+    assert chat.records == before
+    assert approve(chat, live(wire, clock=clock)).status == "confirmed"
+    assert len(wire.requests) == 2
+
+
+def test_late_worker_cannot_change_a_released_conversation(chat):
     chat.send(*facts, change("quantity", 20))
     before = deepcopy(chat.records)
-    clock = Mock(return_value=0)
-    sdk = Mock()
-    provider = Gemini(sdk, "test", timeout=10, clock=clock)
-    history = Records.history
+    release, finished = Event(), Event()
 
-    def slow_history(self):
-        clock.return_value = chat.store.operation_timeout
-        return history(self)
+    def block(request):
+        release.wait(5)
+        finished.set()
+        return envelope(output(answer="yes"))
 
-    with monkeypatch.context() as patch:
-        patch.setattr(ports, "monotonic", clock)
-        patch.setattr(Records, "history", slow_history)
-        with pytest.raises(Unavailable):
-            process_message(
-                chat.store, provider, chat.policy, chat.caller, chat.id, "retry", "sim"
-            )
-    sdk.models.generate_content.assert_not_called()
+    wire = Wire(block, envelope(output(intent="reject_summary", answer="no")))
+    with pytest.raises(Unavailable):
+        approve(chat, live(wire, timeout=1))
+    # The caller has released the lock while the first worker is still running.
     assert chat.records == before
-    assert chat.send(answer="yes", mid="retry").status == "confirmed"
+    result = approve(chat, live(wire, timeout=1))
+    after = deepcopy(chat.records)
+    release.set()
+    assert finished.wait(2)
+    assert result.status == "collecting" and chat.records == after
+    assert chat.state.lead.confirmed_review is None
+
+
+FOREIGN_PHONE = "00999"
+CLASSIFIED: dict = {"classification": None}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        output(
+            change("quantity", 60) | CLASSIFIED,
+            change("phone", FOREIGN_PHONE) | CLASSIFIED,
+        ),
+        output(
+            change("quantity", 60) | CLASSIFIED,
+            change("quantity", None, "clear", "60") | CLASSIFIED,
+        ),
+        output(change("quantity", 60) | CLASSIFIED, questions=["Qual o telefone?"]),
+        output(
+            change("quantity", 60) | CLASSIFIED,
+            questions=["São 60"],
+            answer="yes",
+            intent="reject_summary",
+        ),
+    ],
+    ids=["foreign evidence", "two operations", "invented question", "signals"],
+)
+@pytest.mark.parametrize("failure", [None, "provider", "storage"])
+def test_interleaved_owners_reject_whole_result_then_retry(chat, raw, failure):
+    other = Chat()
+    other.store = chat.store
+    other.caller = Caller(owner_key="other")
+    chat.send(*facts, change("quantity", 40))
+    other.send(change("phone", FOREIGN_PHONE), mid="foreign")
+    before = deepcopy(chat.store.data)
+
+    text = "São 60"
+    good = output(change("quantity", 60) | CLASSIFIED)
+    wire = Wire(envelope(raw))
+    extractor = live(wire)
+
+    def send(caller=chat.caller, mid="retry"):
+        return process_message(
+            chat.store, extractor, chat.policy, caller, chat.id, mid, text
+        )
+
+    with pytest.raises(InvalidExtraction) as rejected:
+        send()
+    assert not str(rejected.value) and chat.store.data == before
+    # The other conversation's evidence is never offered to the model.
+    assert FOREIGN_PHONE not in wire.requests[0].content.decode()
+
+    # Neither owner can replay or continue the other's conversation.
+    for mid in ("1", "foreign", "retry"):
+        with pytest.raises(Forbidden):
+            send(other.caller, mid)
+    assert len(wire.requests) == 1 and chat.store.data == before
+
+    if failure == "provider":
+        wire.replies = [(503, {"error": {"message": FOREIGN_PHONE}})]
+        with pytest.raises(Unavailable) as unavailable:
+            send()
+        assert FOREIGN_PHONE not in str(unavailable.value)
+    wire.replies = [envelope(good)]
+    if failure == "storage":
+        chat.store.fail = True
+        with pytest.raises(Unavailable):
+            send()
+        chat.store.fail = False
+    assert chat.store.data == before
+
+    result = send()
+    assert result.status == "awaiting_confirmation"
+    assert result.lead.quantity.exact_count == 60 and result.lead.phone == "00123"
+    assert not chat.records.requests
+    assert chat.store.data[other.id] == before[other.id]
+    calls = len(wire.requests)
+    assert send() == result and len(wire.requests) == calls

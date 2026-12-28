@@ -9,7 +9,7 @@ from ai_sales_agent.api import Limits
 
 from .evidence import EvidenceError, capture, manifest
 from .requests import EvaluationRequests, requests_per_minute
-from .runner import cases, run
+from .runner import Tracing, cases, run
 
 
 def live_client():
@@ -31,11 +31,14 @@ def test_live():
     try:
         rpm = requests_per_minute()
         client = live_client()
-        with client.client:
-            conditions = manifest(name, client, rpm)
-            with capture(conditions, resume=resume == "1") as writer:
-                print(f"EVAL_RUN_ID={name}", flush=True)
-                results = run(EvaluationRequests(client, rpm), writer)
+        conditions = manifest(name, client, rpm)
+        with capture(conditions, resume=resume == "1") as writer:
+            print(f"EVAL_RUN_ID={name}", flush=True)
+            tracing = Tracing()
+            try:
+                results = run(EvaluationRequests(client, rpm), writer, tracing)
+            finally:
+                writer.save_trace(tracing.projection())
     except EvidenceError as exc:
         pytest.fail(str(exc), pytrace=False)
     except (KeyError, ValueError, OSError):
