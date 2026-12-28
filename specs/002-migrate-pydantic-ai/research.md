@@ -59,3 +59,17 @@ An isolated Python 3.12 probe used the current SDK path and Pydantic AI 2.84.0 w
 **Rationale.** A temporary universal uv compile and isolated Python 3.12 sync succeeded with these candidates and the existing pins. No existing locked version needed changing. Regenerate the repository lock and run setup during implementation. Inspect actual wire behavior again on any pin change.
 
 **Alternatives considered.** The full framework installs unrelated providers. Handpicked sequences alone miss combinations of retries, access checks and operator actions.
+
+## What could be simplified later?
+
+**Not part of this feature.** Consider this only after convergence and owner acceptance. It adds no requirement or task here. Start a separate feature, because relaxing a rule changes the spec and needs a new live evaluation.
+
+The adapter repeats checks that Pydantic AI may already provide. Test each one before removing it.
+
+- **Raw response checks.** Does the framework's response object reliably expose blocked, truncated and mixed output? If so, remove most of the raw response models and the comparison between mapped and raw text.
+- **Single-send guard.** Can the libraries still resend through redirects or continuations when retries are disabled? If not, remove the hook.
+- **Client per attempt.** Would a long-lived event loop or an async service allow one shared client and avoid the setup cost?
+
+Keep whole-result validation, the single overall deadline and errors without customer content.
+
+Delete `evals/report.py` and its tests in `tests/test_comparison.py` once the migration is accepted. The report only compares the direct and Pydantic AI adapters. Keep the capture and resume tests, `evals/evidence.py` and `evals/runner.py`, which `make eval` uses.
