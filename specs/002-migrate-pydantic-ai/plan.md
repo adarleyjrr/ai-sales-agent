@@ -16,8 +16,8 @@ The [December clarifications](spec.md#clarifications) govern branch behavior. Af
 | Runtime dependencies | Pydantic v2, Pydantic AI Slim with Google support, Google GenAI client configuration, HTTPX2, OpenTelemetry API and psycopg 3. [Research](research.md#dependency-feasibility) records candidate exact pins and the isolated resolution check. |
 | Storage | Existing PostgreSQL on Supabase and Docker. Keep record version 1 and transaction boundaries. Use ignored local files for synthetic run evidence. No migrations. |
 | Testing | Ruff, BasedPyright, pytest, pytest-socket, Hypothesis and simulated HTTP transport offline. Separate PostgreSQL checks and live Gemini evaluation. Pydantic Evals and OpenTelemetry SDK are development dependencies. |
-| Performance | Preserve default 10 s extraction, one attempt, 2 s lock and 20 s operation limits. Check the remaining budget before each call. Measure elapsed time and comparable token counters without an improvement threshold. |
-| Constraints | One model, one versioned prompt, one output contract and one scorer across both runs. No tools, semantic parsing in application code, sensitive diagnostics or extra business actions. |
+| Performance | Preserve default 10 s extraction, one attempt, 2 s lock and 20 s operation limits. Check the remaining budget before each call. Sum saved attempt durations, including their preceding waits. Exclude downtime and uncheckpointed time. Compare available token counters without an improvement threshold. |
+| Constraints | One requested Gemini model ID, one versioned prompt, one output contract and one scorer across both runs. Report changed or unavailable returned versions for reference only. No tools, semantic parsing in application code, sensitive diagnostics or extra business actions. |
 | Scope | One message endpoint, existing operator command, one production extractor at a time, two recorded revisions and 25 canonical cases. Exclude product retrieval, CRM, new handoff flows and WhatsApp. |
 
 ## Constitution check
@@ -40,9 +40,9 @@ Both design gates pass without exceptions. No unresolved design questions remain
 
 ## Design and verification order
 
-1. **Preserve the baseline (FR-004/005, SC-003).** Extend the existing runner's evidence capture and failure accounting while the direct adapter is installed. Freeze the 25 cases, scorer and effective settings. Collect the live baseline at a reproducible, reviewed commit before replacing the adapter. Keep missing results visible and resume only missing IDs under matching conditions.
+1. **Preserve the baseline (FR-004–006, SC-003/004).** Extend the existing runner while the direct adapter is installed. Freeze the 25 cases, scorer and effective settings. On both revisions, save the terminal attempt and outcome in one atomic checkpoint. Keep complete validated synthetic extractions in local results only. Validate terminal attempt and outcome pairs before resuming or comparing. Reject either half alone. Compare values in memory and report field names with mismatch labels. Keep reports and traces free of message text and full extractions. Collect the live baseline at a reproducible, reviewed commit before replacing the adapter. Keep gaps visible and resume only missing IDs under matching conditions.
 2. **Replace the provider path (FR-001–003, SC-001/002).** Use Pydantic AI's direct API and an HTTP response hook to retain full candidate and safety checks. Preserve `Extractor`, `Completion`, application validation and the service's deadlines. Remove direct generation and update SDK-specific test doubles. Verify startup and saved-conversation flows through the actual adapter with simulated transport. Exercise generated interleavings of corrections, duplicate IDs, foreign callers, takeover, resume and failures. Compare state and action counts after each step.
-3. **Review evidence (FR-004–008, SC-003/004).** Record the replacement revision, run intake and offline checks, then collect live results separately. Join the two records by case ID. Assess Pydantic Evals on the saved outcomes, inspect a local synthetic trace and explain any differences. Report 25/25 replacement passes and zero regressions as separate targets. Flag missing, failed or incomparable evidence for the owner.
+3. **Review evidence (FR-004–008, SC-003/004).** Record the replacement revision, run intake and offline checks, then collect live results separately. Reject structural contradictions first. Mark missing provenance or an unavailable original suite or scorer as incomplete. Otherwise verify saved extractions offline with the original scorer and reject discrepancies between stored and recomputed scores. Compare run conditions once and join by case ID, giving gaps precedence over incomparability. Assess Pydantic Evals on the saved outcomes, inspect a local synthetic trace and explain any differences. Report 25/25 replacement passes and zero regressions as separate targets. Flag missing, failed or incomparable evidence for the owner.
 
 ## Project structure
 
@@ -60,7 +60,7 @@ This layout follows the existing repository. The labels show the planned scope o
 
 ```text
 src/ai_sales_agent/
-├── api.py                           FastAPI wiring and runtime limits (unchanged)
+├── api.py                           adapter initialization only if needed (API and limits unchanged)
 ├── ports.py                         extractor and storage interfaces (unchanged)
 ├── intake.py                        turn processing and operator actions (unchanged)
 ├── models.py                        records and extraction validation (unchanged)

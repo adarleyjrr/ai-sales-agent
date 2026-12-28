@@ -14,6 +14,14 @@ Keep the [001 data model](../001-conversational-intake/data-model.md) and [curre
 | Turn and messages | Conversation, message ID, turn number, original public response, effective action, policy version, ordered customer and optional assistant messages | One committed result per conversation and message ID. Replay returns that result even after later changes. |
 | Sales request and operator event | Triggering message, reason, flags, partial summary, questions and resolution. Operator event ID, authorized reference, action and effective boundary. | One request for the triggering turn. Resume resolves open requests. Duplicate operator events have no effect. |
 
+The following fields supplement the [001 canonical names](../001-conversational-intake/data-model.md#canonical-fields) for compatibility checks. The [version 1 types](../../src/ai_sales_agent/models.py) remain authoritative.
+
+| Existing field | Constraint |
+| --- | --- |
+| `Conversation.asked_use` | Boolean, initially false. Records whether the optional intended-use question has already been asked. |
+| `Fact.value` | Required nonblank text. |
+| `Fact.classification` | Optional classification, default null. The stored type permits `restaurant`, `uniform` or `other`. The extraction rules below restrict which fields can supply each label. |
+
 ### Transition priority
 
 1. Verify scope under the lock before replay. Replay skips extraction, writes and new sales actions.
@@ -24,23 +32,55 @@ Keep the [001 data model](../001-conversational-intake/data-model.md) and [curre
 
 ## Transient model exchange
 
-`Context` contains current text, public facts, unresolved fields, pending prompt, threshold and up to four aliased exchanges. One `Extraction` contains changes, answer, intent and questions. Each change has field, operation, value, evidence and explicit classification, possibly null. [Boundary validation](contracts/intake.md) produces a `Completion` with the decoded object and optional token counters. Provider objects, model history and evaluation metadata stay outside persisted intake records.
+Keep the existing [model types and validation](../../src/ai_sales_agent/models.py), [field names](../../src/ai_sales_agent/policy.py), [Gemini schema](../../src/ai_sales_agent/adapters/gemini.py) and [completion port](../../src/ai_sales_agent/ports.py). These canonical names describe the existing [extraction boundary](contracts/intake.md#extractor). Provider objects, model history and evaluation metadata stay outside persisted intake records.
+
+| Field | Constraint |
+| --- | --- |
+| `Context.text` | Required nonblank current customer message. |
+| `Context.facts` | Public facts keyed by string with text, integer, boolean or null values. Defaults to an empty mapping. |
+| `Context.unresolved` | List of disputed `TextField` names, initially empty. Quantity is tracked separately. |
+| `Context.prompt` | Pending `Prompt` or null, default null. |
+| `Context.threshold` | Positive integer, default 20. |
+| `Context.recent` | Up to four ordered, aliased exchanges from this conversation. Defaults to an empty list. |
+| `Extraction.changes` | Required list of changes, at most one per field. Omitted fields retain their state. |
+| `Extraction.answer` | Required `yes`, `no` or `none`. Reject `yes` with rejection and `no` with approval. |
+| `Extraction.intent` | Required `none`, `request_person`, `continue_intake`, `approve_summary` or `reject_summary`. |
+| `Extraction.questions` | Required list of nonblank verbatim question spans from the current message. |
+| `Change.field` | Required `FieldName`, either a text field or `quantity`. |
+| `Change.op`, `Change.value` | Both required. Use `set` with nonblank text found in the evidence for text fields, `exact` or `estimate` with a nonnegative integer for quantity, and `clear` or `ambiguous` with null for either. |
+| `Change.evidence` | Required nonblank verbatim span of the current message. A digits-only quantity span must match the proposed count. |
+| `Change.classification` | Required in Gemini output, nullable. Only `set` may carry a label, with `uniform` or `other` for product and `restaurant` or `other` for business type. The domain type defaults to null. |
+| `Completion.raw` | Required decoded object. Validate the entire extraction against the current context before applying changes. |
+| `Completion.input_tokens`, `Completion.output_tokens` | Gemini prompt and candidate counts respectively. Each is an optional integer, default null. Preserve measured zeros. |
 
 ## Local evaluation records
 
-Store synthetic evidence under ignored `.evals/<run-id>/`. Use a safe local run name, exclusive creation and one writer per run. Keep immutable `manifest.json` and atomically replace `results.json` after each attempt or completed case. On interruption read the last intact snapshot. Never replace a terminal case. Keep these records independent of PostgreSQL.
+Store synthetic runs under ignored `.evals/<run-id>/`, independent of PostgreSQL. Use a safe local run name, exclusive creation, one writer and an immutable `manifest.json`. Keep credentials, raw provider responses and exception text out of every record.
 
-| Record | Fields | Validation |
-| --- | --- | --- |
-| Run manifest | Format version, run ID, adapter, full Git SHA, dependency lock digest, requested Gemini model/version and API, suite digest and ordered IDs, prompt version and digest, context encoder and schema digests, model options, scorer version, limits, pacing and retry settings | Derive from the actual revision and effective settings. Refuse ambiguous provenance. Exclude environment dumps, paths and secrets. |
-| Attempt | Case ID, sequence, initial/resumed session, elapsed and call milliseconds, reason code, returned model version and nullable prompt/candidate token counts | Append in order, including recovered transient failures. Keep unavailable counters null. No free-form exception fields. |
-| Case outcome | Case ID, terminal pass or failure, mismatch categories and field names, unsupported fields, invalid-output code, measured elapsed time, associated attempt numbers and resumed flag | At most one terminal row per canonical ID. Score only against that case. A completed failure cannot be resumed. |
-| Comparison row | Canonical ID, safe expectation labels, two outcome summaries or gaps, comparison status, difference reasons, measurements | Derived by joining against the full suite. No copied message text, quotes or provider payloads. |
-| Check evidence | Migration SHA, check name, status, count where applicable, reason code and safe evidence reference | A failed check and a check without evidence are distinct. Require nonempty results for test passes. Keep the owner decision separate. |
+Checkpoint each operational failure by atomically replacing `results.json`, even when the next retry succeeds. When an attempt produces a terminal result, finish validation and scoring first. Write that attempt and its outcome in **one** atomic replacement. Recovery reads the last intact snapshot. A terminal attempt without its outcome, or the reverse, is inconsistent evidence.
+
+### Canonical evaluation fields
+
+| Fields | Meaning and constraints |
+| --- | --- |
+| `RunManifest.format_version`, `RunManifest.run_id`, `RunManifest.adapter`, `RunManifest.git_sha`, `RunManifest.lock_digest` | Identify the format, run, installed adapter, full commit SHA and dependency lock digest. Derive provenance from the checkout and reject ambiguous identity. |
+| `RunManifest.requested_model_version`, `RunManifest.api`, `RunManifest.model_options` | Record the exact requested `GEMINI_MODEL` ID (including an alias), API version and effective generation settings. Exclude secrets, paths and environment dumps. |
+| `RunManifest.suite_digest`, `RunManifest.ordered_ids`, `RunManifest.prompt_version`, `RunManifest.prompt_digest`, `RunManifest.context_encoder_digest`, `RunManifest.schema_digest`, `RunManifest.scorer_version` | Fingerprint the suite, its 25 unique IDs in fixture order, instructions, context encoding, output schema and scoring rules. |
+| `RunManifest.limits`, `RunManifest.pacing`, `RunManifest.retry_settings` | Capture effective deadlines, pacing and retry policy. |
+| `Attempt.case_id`, `Attempt.sequence`, `Attempt.session`, `Attempt.reason` | Append attempts in order for the canonical case. Mark initial or resumed session and use a safe outcome or failure code. |
+| `Attempt.elapsed_ms`, `Attempt.call_ms`, `Attempt.prompt_tokens`, `Attempt.candidate_tokens` | Include completed pacing and retry waits in the following attempt’s elapsed time, once that attempt is saved. Record model call duration separately. Use null for unavailable measurements and preserve measured zeros. |
+| `Attempt.returned_model_version` | Provider-reported version or null when unavailable. Informational only. |
+| `CaseOutcome.case_id`, `CaseOutcome.status`, `CaseOutcome.elapsed_ms`, `CaseOutcome.attempt_numbers`, `CaseOutcome.resumed` | One terminal result at most per canonical ID. Record the status (passed, discrepancy or invalid extraction), associated attempts and whether the case resumed. Sum elapsed milliseconds for those checkpointed attempts across sessions, including the terminal attempt. Exclude downtime and uncheckpointed time. |
+| `CaseOutcome.extraction`, `CaseOutcome.invalid_output` | Store the complete synthetic `Extraction` after full validation for passes and discrepancies, with a null error code. For invalid output store a null extraction and a safe validation code. |
+| `CaseOutcome.mismatch`, `CaseOutcome.unsupported` | Preserve the scorer's mismatch categories, affected field names and unsupported fields for that case. |
+| `ComparisonRow.case_id`, `ComparisonRow.expectation`, `ComparisonRow.baseline`, `ComparisonRow.replacement` | Join every canonical ID to safe expectation labels and two outcome summaries or gaps. Keep copied text, quotes and full extractions out of rows. |
+| `ComparisonRow.status`, `ComparisonRow.difference_reasons`, `ComparisonRow.measurements` | Apply [pair precedence](contracts/comparison.md#compare), show reasons and version notices separately from the verdict, and label missing measurements. |
+| `CheckEvidence.replacement_sha`, `CheckEvidence.checks` | Bind the unique check entries to the reviewed replacement revision. Keep owner acceptance separate. |
+| `Check.name`, `Check.status`, `Check.count`, `Check.reason`, `Check.evidence` | Use the [checks JSON values](contracts/comparison.md#evidence-for-owner-review). A test pass needs a positive count. Distinguish failures from missing evidence and use a safe relative reference or null when unavailable. |
 
 ### State and identity
 
-- A case starts **missing**. An attempt can complete as **passed**, **discrepancy** or **invalid extraction**. The last two are failures. Quota, outage, timeout or interruption leaves the case missing with a reason and attempt history.
-- A run is **complete** when all 25 distinct IDs have terminal outcomes, regardless of score. Missing cases make it **Incomplete**. Reject duplicate, foreign or contradictory evidence. Recompute totals from rows.
-- Resume matches the same adapter, SHA, lock and effective conditions. Compare reported model versions when known, including across resumed sessions. Quarantine a changed version and leave affected evidence unmerged. Keep original outcomes intact.
-- Across adapters, revisions and library identities identify the two sides. Compare shared evaluation conditions and model versions separately. The [comparison contract](contracts/comparison.md) defines how missing and incomparable pairs affect the summary.
+- A case starts **missing**. It remains missing while both the terminal attempt and outcome are absent. Reject either one alone as inconsistent before resumption or comparison. An attempt can complete as **passed**, **discrepancy** or **invalid extraction**. The last two are failures. Quota, outage, timeout or interruption leaves the case missing with a reason and attempt history.
+- A run is **complete** when all 25 distinct IDs have terminal outcomes, regardless of score. Missing cases make it **Incomplete**. Reject duplicate, foreign or contradictory evidence. A complete run can still have an **Incomplete** comparison if its [scores cannot be verified](contracts/comparison.md#compare). This does not reopen terminal cases. Recompute totals from rows.
+- Resume only missing cases with the same adapter, SHA, lock, requested model ID and effective settings. Keep all completed outcomes intact.
+- Across adapters, revisions and library identities identify the two sides. Match the requested model ID and shared evaluation conditions. Flag changed or missing returned versions across sessions and runs without excluding results or changing the [comparison verdict](contracts/comparison.md#compare).
