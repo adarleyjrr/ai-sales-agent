@@ -3,3 +3,6 @@ basedpyright==1.40.2
 pytest==8.4.2
 pytest-socket==0.7.0
 httpx==0.28.1
+hypothesis==6.179.0
+pydantic-evals==2.84.0
+opentelemetry-sdk==1.46.2

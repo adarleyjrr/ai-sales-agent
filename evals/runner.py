@@ -1,11 +1,21 @@
 import hashlib
+import inspect
 import json
 from pathlib import Path
-from time import monotonic
 
-from ai_sales_agent.adapters.gemini import GeminiUnavailable
-from ai_sales_agent.models import Context, Exchange, Extraction, Prompt, validate_result
-from ai_sales_agent.ports import Extractor, InvalidExtraction, Unavailable
+from ai_sales_agent.adapters.gemini import GeminiUnavailable, version
+from ai_sales_agent.models import (
+    Context,
+    Exchange,
+    Extraction,
+    Prompt,
+    numeric_format,
+    validate_result,
+)
+from ai_sales_agent.ports import InvalidExtraction, Unavailable
+
+from .evidence import Attempt, Capture, CaseOutcome, EvidenceError, Results
+from .requests import EvaluationRequests
 
 source = Path(__file__).with_name("cases.json").read_bytes()
 cases = json.loads(source)
@@ -53,77 +63,150 @@ def compare(case, x: Extraction):
     return {k: v for k, v in differences.items() if v}, unsupported
 
 
-def run(
-    extractor: Extractor,
-    model: str,
-    prompt: str,
-    baseline=None,
-    *,
-    schema_version="unspecified",
-    config_version="unspecified",
-):
-    rows = []
-    for case in cases:
-        prompt_case = case.get("prompt")
-        ctx = Context(
-            text=case["text"],
-            facts=case["context"],
-            unresolved=case.get("unresolved", []),
-            prompt=Prompt.model_validate(prompt_case) if prompt_case else None,
-            recent=[Exchange.model_validate(e) for e in case.get("recent", [])],
-        )
-        start = monotonic()
-        row = {
-            "id": case["id"],
-            "input_tokens": "unavailable",
-            "output_tokens": "unavailable",
-            "unsupported": [],
-            "mismatch": {},
-        }
+def context_for(case) -> Context:
+    prompt_case = case.get("prompt")
+    return Context(
+        text=case["text"],
+        facts=case["context"],
+        unresolved=case.get("unresolved", []),
+        prompt=Prompt.model_validate(prompt_case) if prompt_case else None,
+        recent=[Exchange.model_validate(e) for e in case.get("recent", [])],
+    )
+
+
+def scorer_version() -> str:
+    return version(
+        [
+            Extraction.model_json_schema(),
+            *(
+                inspect.getsource(f)
+                for f in (
+                    compare,
+                    score,
+                    validate_result,
+                    numeric_format,
+                    Extraction.minimum_answer,
+                )
+            ),
+        ]
+    )
+
+
+def score(case, extraction: Extraction):
+    mismatch, unsupported = compare(case, extraction)
+    return (
+        ("discrepancy" if mismatch or unsupported else "passed"),
+        mismatch,
+        unsupported,
+    )
+
+
+def verify_scores(results: Results):
+    by_id = {case["id"]: case for case in cases}
+    for row in results.outcomes:
+        if row.extraction is None:
+            continue
+        case = by_id[row.case_id]
         try:
-            result = extractor.extract(ctx)
-            for key in ("input_tokens", "output_tokens"):
-                value = getattr(result, key)
-                if value is not None:
-                    row[key] = value
-            row["mismatch"], row["unsupported"] = compare(
-                case, Extraction.model_validate(result.raw)
+            extraction = validate_result(context_for(case), row.extraction)
+            if score(case, extraction) == (row.status, row.mismatch, row.unsupported):
+                continue
+        except ValueError:
+            pass
+        raise EvidenceError(f"inconsistent score for {row.case_id}")
+
+
+def run_case(
+    requests: EvaluationRequests, case, results: Results, capture: Capture | None
+) -> Results:
+    key = case["id"]
+    session = capture.session if capture else 1
+    ctx = context_for(case)
+    started = requests.clock()
+
+    def checkpoint(
+        reason,
+        call_end,
+        *,
+        extraction=None,
+        mismatch=None,
+        unsupported=None,
+        invalid=None,
+    ):
+        nonlocal started, results
+        end = requests.clock()
+        history = results.history(key)
+        observation = requests.observation
+        attempt = Attempt(
+            case_id=key,
+            sequence=len(history) + 1,
+            session=session,
+            reason=reason,
+            elapsed_ms=round((end - started) * 1000),
+            call_ms=round((call_end - requests.starts[-1]) * 1000),
+            returned_model_version=observation.returned_model_version,
+            prompt_tokens=observation.prompt_tokens,
+            candidate_tokens=observation.candidate_tokens,
+        )
+        outcomes = results.outcomes
+        if extraction is not None or invalid is not None:
+            outcome = CaseOutcome(
+                case_id=key,
+                status=reason,
+                extraction=extraction,
+                mismatch=mismatch or {},
+                unsupported=unsupported or [],
+                invalid_output=invalid,
+                elapsed_ms=sum(a.elapsed_ms for a in history) + attempt.elapsed_ms,
+                attempt_numbers=[a.sequence for a in [*history, attempt]],
+                resumed=session > 1,
             )
-            validate_result(ctx, result.raw)
-        except GeminiUnavailable as error:
-            row["error"] = error.reason
-        except Unavailable:
-            row["error"] = "unavailable"
-        except (InvalidExtraction, ValueError):
-            row["error"] = "invalid_extraction"
-        row["elapsed_ms"] = round((monotonic() - start) * 1000)
-        row["passed"] = not (row.get("error") or row["unsupported"] or row["mismatch"])
-        rows.append(row)
-        if row.get("error") == "daily_quota":
+            outcomes = [*outcomes, outcome]
+        results = Results(attempts=[*results.attempts, attempt], outcomes=outcomes)
+        if capture:
+            capture.save(results)
+        # A new interval begins before any backoff or pacing sleep.
+        started = requests.clock()
+
+    def failure(error: GeminiUnavailable):
+        checkpoint(error.reason, requests.clock())
+
+    try:
+        result = requests.extract(ctx, on_failure=failure)
+    except GeminiUnavailable:
+        # The scheduler has already checkpointed this attempt before retry/exit.
+        pass
+    except Unavailable:
+        checkpoint("unavailable", requests.clock())
+    except InvalidExtraction:
+        checkpoint("invalid_extraction", requests.clock(), invalid="invalid_response")
+    else:
+        call_end = requests.clock()
+        requests.observation.prompt_tokens = result.input_tokens
+        requests.observation.candidate_tokens = result.output_tokens
+        try:
+            extraction = validate_result(ctx, result.raw)
+        except ValueError:
+            checkpoint("invalid_extraction", call_end, invalid="validation")
+        else:
+            status, mismatch, unsupported = score(case, extraction)
+            checkpoint(
+                status,
+                call_end,
+                extraction=extraction,
+                mismatch=mismatch,
+                unsupported=unsupported,
+            )
+    return results
+
+
+def run(requests: EvaluationRequests, capture: Capture | None = None) -> Results:
+    results = capture.results if capture else Results(attempts=[], outcomes=[])
+    completed = {o.case_id for o in results.outcomes}
+    for case in cases:
+        if case["id"] in completed:
+            continue
+        results = run_case(requests, case, results, capture)
+        if results.attempts[-1].reason == "daily_quota":
             break
-    comparable = (
-        baseline
-        and baseline["complete"]
-        and baseline["model"] == model
-        and baseline["suite"] == suite
-    )
-    previous = (
-        {r["id"] for r in (baseline or {})["cases"] if r["passed"]}
-        if comparable
-        else set()
-    )
-    return {
-        "model": model,
-        "prompt": prompt,
-        "schema_version": schema_version,
-        "config_version": config_version,
-        "suite": suite,
-        "cases": rows,
-        "complete": bool(rows)
-        and len({r["id"] for r in rows if "error" not in r}) == len(cases) == len(rows),
-        "passed": sum(r["passed"] for r in rows),
-        "baseline": "compared" if comparable else "pending",
-        "regressions": [
-            r["id"] for r in rows if not r["passed"] and r["id"] in previous
-        ],
-    }
+    return results

@@ -1,8 +1,10 @@
 import hashlib
 import json
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import httpx2
@@ -166,12 +168,38 @@ def version(data: object) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
+ADAPTER: Literal["direct"] = "direct"
 API_VERSION = "v1beta"
 OPTIONS = {
     "response_mime_type": "application/json",
     "automatic_function_calling": {"disable": True},
 }
 SDK_ATTEMPTS = 1
+
+
+@dataclass
+class Observation:
+    """Per-attempt evaluation metadata, independent of extraction validity."""
+
+    returned_model_version: str | None = None
+    prompt_tokens: int | None = None
+    candidate_tokens: int | None = None
+
+    def record(self, response: types.GenerateContentResponse):
+        model = response.model_version
+        if model and re.fullmatch(r"(models/)?gemini-[a-zA-Z0-9_.-]{1,120}", model):
+            self.returned_model_version = model
+        usage = response.usage_metadata
+        if usage:
+            self.prompt_tokens = usage.prompt_token_count
+            self.candidate_tokens = usage.candidates_token_count
+
+
+def encode_context(context: Context) -> str:
+    # Put the current message last so earlier exchanges are not read as new input.
+    data = context.model_dump(mode="json")
+    data["text"] = data.pop("text")
+    return json.dumps(data, ensure_ascii=False)
 
 
 class GeminiUnavailable(Unavailable):
@@ -258,7 +286,9 @@ class Gemini:
             attempts,
         )
 
-    def extract(self, context: Context) -> Completion:
+    def extract(
+        self, context: Context, *, observation: Observation | None = None
+    ) -> Completion:
         deadline = self.clock() + budget(self.timeout)
 
         def remaining_ms() -> int:
@@ -267,10 +297,7 @@ class Gemini:
                 raise GeminiUnavailable("timeout")
             return left
 
-        # Put the current message last so earlier exchanges are not read as new input.
-        data = context.model_dump(mode="json")
-        data["text"] = data.pop("text")
-        contents = json.dumps(data, ensure_ascii=False)
+        contents = encode_context(context)
 
         def generate():
             # Runs in the worker, so time spent queued counts against the deadline.
@@ -283,6 +310,9 @@ class Gemini:
                 **OPTIONS,
                 http_options=options,
             )
+            if observation is not None:
+                # Even with retries disabled, the SDK can follow continuation tokens.
+                config.automatic_continuation = False
             config.http_options = options.model_copy(update={"timeout": remaining_ms()})
             return self.client.models.generate_content(
                 model=self.model, contents=contents, config=config
@@ -305,6 +335,8 @@ class Gemini:
                 self.sleep(delay)
                 continue
             try:
+                if observation is not None:
+                    observation.record(r)
                 # The SDK's .text accessor silently skips non-text parts.
                 response = GeminiResponse.model_validate(
                     r.model_dump(exclude_none=True, exclude={"sdk_http_response"})

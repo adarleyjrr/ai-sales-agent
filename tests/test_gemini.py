@@ -386,3 +386,44 @@ def test_extraction_uses_smaller_of_its_limit_and_remaining_operation(
     options = sdk.models.generate_content.call_args.kwargs["config"].http_options
     assert options.timeout == timeout_ms
     assert options.retry_options.attempts == 1
+
+
+def test_direct_wire_contract(monkeypatch):
+    from evals.runner import cases, context_for
+
+    fingerprints = []
+
+    def send(self, request):
+        body = json.loads(request.content)
+        fingerprints.append(gemini.version([request.url.path, body]))
+        assert request.method == "POST"
+        assert request.url.path == "/v1beta/models/gemini-test:generateContent"
+        assert body["systemInstruction"] == {
+            "role": "user",
+            "parts": [{"text": gemini.SYSTEM}],
+        }
+        assert body["generationConfig"] == {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": gemini.schema(),
+        }
+        assert body["contents"] == [{"role": "user", "parts": [{"text": expected}]}]
+        return httpx2.Response(
+            200,
+            json=response().model_dump(mode="json", by_alias=True, exclude_none=True),
+        )
+
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", send)
+    client = Gemini.live("synthetic-key", "gemini-test", 10, 1)
+    with client.client:
+        for case in cases:
+            ctx = context_for(case)
+            data = ctx.model_dump(mode="json")
+            data["text"] = data.pop("text")
+            expected = json.dumps(data, ensure_ascii=False)
+            client.extract(ctx, observation=gemini.Observation())
+    assert len(fingerprints) == 25
+    # Ordered path and JSON body fingerprints from the original direct SDK.
+    assert (
+        gemini.version(fingerprints)
+        == "0a0bdf0bc10b4326eb2f43fde6e42c4550c79d17ab91979b1f343c6ab173514f"
+    )

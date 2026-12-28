@@ -1,46 +1,48 @@
-import hashlib
 import json
 import os
-from itertools import pairwise
-from pathlib import Path
+from uuid import uuid4
 
-from ai_sales_agent.adapters.gemini import PROMPT_VERSION, Gemini
+import pytest
+
+from ai_sales_agent.adapters.gemini import Gemini
 from ai_sales_agent.api import Limits
 
+from .evidence import EvidenceError, capture, manifest
 from .requests import EvaluationRequests, requests_per_minute
-from .runner import cases, run, suite
+from .runner import cases, run
+
+
+def live_client():
+    return Gemini.live(
+        os.environ["GEMINI_API_KEY"],
+        os.environ["GEMINI_MODEL"],
+        Limits.load().timeout,
+        attempts=1,
+    )
 
 
 def test_live():
-    limits = Limits.load()
-    model = os.environ["GEMINI_MODEL"]
-    rpm = requests_per_minute()
-    client = Gemini.live(
-        os.environ["GEMINI_API_KEY"], model, limits.timeout, attempts=1
-    )
-    requests = EvaluationRequests(client, rpm)
-    folder = Path(".evals")
-    folder.mkdir(exist_ok=True)
-    path = folder / (hashlib.sha256((model + suite).encode()).hexdigest() + ".json")
-    result = run(
-        requests,
-        model,
-        PROMPT_VERSION,
-        json.loads(path.read_text()) if path.exists() else None,
-        schema_version=client.schema_version,
-        config_version=client.config_version,
-    )
-    result["requests"] = {
-        "per_minute": rpm,
-        "attempts": len(requests.starts),
-        "minimum_gap_seconds": min(
-            (b - a for a, b in pairwise(requests.starts)), default=None
-        ),
-        "failures": requests.failures,
-    }
-    report = json.dumps(result)
-    print(report)
-    (folder / "latest.json").write_text(report)
-    if result["complete"]:
-        path.write_text(report)
-    assert result["complete"] and result["passed"] == len(cases)
+    name = os.getenv("EVAL_RUN_ID")
+    resume = os.getenv("EVAL_RESUME")
+    if resume is not None and (resume != "1" or not name):
+        pytest.fail("resume requires EVAL_RESUME=1 and a named run", pytrace=False)
+    if name is None:
+        name = uuid4().hex
+    try:
+        rpm = requests_per_minute()
+        client = live_client()
+        with client.client:
+            conditions = manifest(name, client, rpm)
+            with capture(conditions, resume=resume == "1") as writer:
+                print(f"EVAL_RUN_ID={name}", flush=True)
+                results = run(EvaluationRequests(client, rpm), writer)
+    except EvidenceError as exc:
+        pytest.fail(str(exc), pytrace=False)
+    except (KeyError, ValueError, OSError):
+        pytest.fail(
+            "check private configuration and local evidence storage", pytrace=False
+        )
+
+    print(json.dumps(results.summary()))
+    if not results.complete or results.passed != len(cases):
+        pytest.fail("incomplete or imperfect evaluation", pytrace=False)
