@@ -14,6 +14,7 @@
 
 - Q: What counts as the same model for this migration check? → A: Match the requested Gemini model ID. If the provider reports a different version or omits it, flag that for the reviewer and continue under the other matching conditions.
 - Q: What evidence should survive an interruption? → A: Save each terminal attempt and outcome together. Keep complete validated synthetic extractions locally so the reviewer can distinguish different answers that received the same score.
+- Q: The replacement passed 24 of 25 live cases with zero regressions. Is the missed 25/25 target acceptable? → A: Yes. The release owner accepts this exception because `reject-summary` fails the same way on the direct baseline. Keep reporting the target as missed. Do not change the prompt or rerun the case here. Fix it in a separate feature.
 
 ### Session 2026-12-27
 
