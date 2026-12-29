@@ -1,6 +1,6 @@
 ---
 id: f06
-status: in-progress
+status: verified
 ---
 
 # Pydantic AI for conversational intake
@@ -44,4 +44,10 @@ Product knowledge (f02) will compare keyword, vector and hybrid search on a synt
 ## Closure
 
 <!-- closure:start -->
+- Date: 2026-12-28
+- Outcome: Pydantic AI is the sole Gemini intake adapter on the migration branch. The API, saved conversations and business rules are unchanged. No deployment was performed.
+- Convergence: passed
+- Verification: make check passed all 526 offline tests, including controlled corrections, approval, isolation, takeover, replay, validation and retry limits. Five integration tests passed on real PostgreSQL with scripted extraction. Saved live Gemini runs covered all 25 synthetic cases per adapter with zero regressions. Trace privacy, latency and token comparisons were verified. Keep the existing scorer authoritative.
+- Limitations: Both adapters scored 24/25. The owner accepted the missed target because both recognized reject-summary but omitted the negative answer. Fix that separately. For later cleanup, test whether Pydantic AI can handle raw response checks and prevent duplicate sends, assess client reuse, and retire the migration-only comparison report after acceptance. See [What could be simplified later?](https://github.com/adarleyjrr/ai-sales-agent/blob/a598f0d6f23f5783cb1ad51e5663093cb1054685/specs/002-migrate-pydantic-ai/research.md#what-could-be-simplified-later) for files, tests and safeguards to keep.
+- Evidence: specs/002-migrate-pydantic-ai/quickstart.md
 <!-- closure:end -->
