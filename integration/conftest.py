@@ -19,4 +19,4 @@ def store():
         or name == conninfo_to_dict(app).get("dbname")
     ):
         pytest.fail("Refusing non-test database")
-    return Postgres(test, 1)
+    return Postgres(test)
