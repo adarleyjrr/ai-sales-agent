@@ -1,10 +1,23 @@
 import os
 import random
 import time
+from collections.abc import Callable
+from typing import Protocol
 
-from ai_sales_agent.adapters.gemini import Gemini, GeminiUnavailable
+from ai_sales_agent.adapters.gemini import GeminiUnavailable, Observation
 from ai_sales_agent.models import Context
 from ai_sales_agent.ports import Completion
+
+DELAYS = (1, 2, 4, 8)
+JITTER_SECONDS = 1
+
+
+class SingleAttempt(Protocol):
+    attempts: int
+
+    def extract(
+        self, context: Context, *, observation: Observation | None = None
+    ) -> Completion: ...
 
 
 def requests_per_minute() -> int | None:
@@ -21,7 +34,7 @@ class EvaluationRequests:
 
     def __init__(
         self,
-        client: Gemini,
+        client: SingleAttempt,
         rpm: int | None,
         clock=time.monotonic,
         sleep=time.sleep,
@@ -34,21 +47,30 @@ class EvaluationRequests:
         self.clock = clock
         self.sleep = sleep
         self.jitter = jitter
+        self.observation = Observation()
         self.starts: list[float] = []
         self.failures: list[str] = []
 
-    def extract(self, context: Context) -> Completion:
-        delays = iter((1, 2, 4, 8))
+    def extract(
+        self,
+        context: Context,
+        *,
+        on_failure: Callable[[GeminiUnavailable], None] | None = None,
+    ) -> Completion:
+        delays = iter(DELAYS)
         while True:
             if self.starts:
                 wait = self.starts[-1] + self.interval - self.clock()
                 if wait > 0:
                     self.sleep(wait)
+            self.observation = Observation()
             self.starts.append(self.clock())
             try:
-                return self.client.extract(context)
+                return self.client.extract(context, observation=self.observation)
             except GeminiUnavailable as error:
                 self.failures.append(error.reason)
+                if on_failure is not None:
+                    on_failure(error)
                 delay = next(delays, None)
                 if (
                     error.reason == "daily_quota"
@@ -56,4 +78,4 @@ class EvaluationRequests:
                     or delay is None
                 ):
                     raise
-                self.sleep(delay + self.jitter())
+                self.sleep(delay + self.jitter() * JITTER_SECONDS)

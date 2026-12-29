@@ -1,14 +1,31 @@
+import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
+import warnings
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import httpx2
 from google import genai
 from google.genai import types
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.alias_generators import to_camel
+from pydantic_ai.direct import model_request
+from pydantic_ai.exceptions import (
+    ModelHTTPError,
+    ModelRequestTimeout,
+    ModelTimeoutError,
+)
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.models.google import GoogleModel
+from pydantic_ai.output import OutputObjectDefinition
+from pydantic_ai.providers.google import GoogleProvider
 
 from ..models import Context, Extraction
 from ..policy import FIELDS
@@ -16,7 +33,7 @@ from ..ports import Completion, InvalidExtraction, Unavailable
 from ..ports import remaining as budget
 
 # Bound caller wait even if a transport stalls during DNS or trickles bytes.
-# Workers only invoke the SDK and never hold a database connection.
+# Workers only call the model and never hold a database connection.
 _pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="gemini")
 
 PROMPT_VERSION = "intake-10"
@@ -114,35 +131,57 @@ def unique_object(pairs):
     return result
 
 
-class TextPart(BaseModel, extra="forbid", strict=True):
+class Wire(BaseModel):
+    """Part of the raw REST response, checked before any SDK conversion."""
+
+    model_config = ConfigDict(strict=True, alias_generator=to_camel)
+
+
+class ResponsePart(Wire):
+    # Actions, media and unknown content must not disappear next to valid text.
+    model_config = ConfigDict(extra="forbid")
+
     text: str
     thought: Literal[False] = False
-    thought_signature: bytes | None = None
+    thought_signature: str | None = None
 
 
-class TextContent(BaseModel):
+class ResponseContent(Wire):
     role: Literal["model"] = "model"
-    parts: list[TextPart] = Field(min_length=1)
+    parts: list[ResponsePart] = Field(min_length=1)
 
 
-class FinishedCandidate(BaseModel):
+class Rating(Wire):
+    blocked: bool | None = None
+
+
+class Candidate(Wire):
     finish_reason: Literal["STOP"]
-    content: TextContent
-    safety_ratings: list[types.SafetyRating] = Field(default_factory=list)
+    content: ResponseContent
+    safety_ratings: list[Rating] | None = None
+    continuation_token: None = None
 
 
-class GeminiResponse(BaseModel):
-    candidates: list[FinishedCandidate] = Field(min_length=1, max_length=1)
-    prompt_feedback: types.GenerateContentResponsePromptFeedback | None = None
-    usage_metadata: types.GenerateContentResponseUsageMetadata | None = None
-    automatic_function_calling_history: list[types.Content] | None = Field(
+class PromptFeedback(Wire):
+    block_reason: None = None
+    safety_ratings: list[Rating] | None = None
+
+
+class Usage(Wire):
+    prompt_token_count: int | None = None
+    candidates_token_count: int | None = None
+
+
+class GeminiResponse(Wire):
+    candidates: list[Candidate] = Field(min_length=1, max_length=1)
+    prompt_feedback: PromptFeedback | None = None
+    usage_metadata: Usage | None = None
+    automatic_function_calling_history: list[Any] | None = Field(
         default=None, max_length=0
     )
 
     @model_validator(mode="after")
-    def check_feedback(self):
-        if self.prompt_feedback and self.prompt_feedback.block_reason:
-            raise ValueError("blocked prompt")
+    def check_ratings(self):
         for source in (self.candidates[0], self.prompt_feedback):
             if source and any(rating.blocked for rating in source.safety_ratings or ()):
                 raise ValueError("blocked safety rating")
@@ -166,12 +205,49 @@ def version(data: object) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
+ADAPTER: Literal["pydantic"] = "pydantic"
 API_VERSION = "v1beta"
-OPTIONS = {
+# Pydantic AI derives both from native output on a text model. The modality is
+# Gemini's own default, stated explicitly.
+OPTIONS: dict[str, str | list[str] | dict[str, bool]] = {
     "response_mime_type": "application/json",
-    "automatic_function_calling": {"disable": True},
+    "response_modalities": ["TEXT"],
 }
 SDK_ATTEMPTS = 1
+
+
+@dataclass
+class Observation:
+    """Per-attempt evaluation metadata, independent of extraction validity."""
+
+    returned_model_version: str | None = None
+    prompt_tokens: int | None = None
+    candidate_tokens: int | None = None
+
+    def record(self, body: object):
+        if not isinstance(body, dict):
+            return
+        model = body.get("modelVersion")
+        if isinstance(model, str) and re.fullmatch(
+            r"(models/)?gemini-[a-zA-Z0-9_.-]{1,120}", model
+        ):
+            self.returned_model_version = model
+        usage = body.get("usageMetadata")
+        if isinstance(usage, dict):
+
+            def count(key: str) -> int | None:
+                value = usage.get(key)
+                return value if type(value) is int and value >= 0 else None
+
+            self.prompt_tokens = count("promptTokenCount")
+            self.candidate_tokens = count("candidatesTokenCount")
+
+
+def encode_context(context: Context) -> str:
+    # Put the current message last so earlier exchanges are not read as new input.
+    data = context.model_dump(mode="json")
+    data["text"] = data.pop("text")
+    return json.dumps(data, ensure_ascii=False)
 
 
 class GeminiUnavailable(Unavailable):
@@ -182,11 +258,17 @@ class GeminiUnavailable(Unavailable):
 
 
 def provider_failure(error: Exception) -> GeminiUnavailable:
-    code = getattr(error, "code", None)
-    if isinstance(error, (TimeoutError, httpx2.TimeoutException)) or code in (408, 504):
+    """Reduce a wrapped provider or transport error to a safe reason."""
+    if isinstance(error, GeminiUnavailable):
+        return GeminiUnavailable(error.reason, error.retryable)
+    code = error.status_code if isinstance(error, ModelHTTPError) else None
+    if code in (408, 504) or (
+        code is None
+        and isinstance(error, (TimeoutError, ModelRequestTimeout, ModelTimeoutError))
+    ):
         return GeminiUnavailable("timeout")
     if code == 429:
-        details = str(getattr(error, "details", "")).lower()
+        details = str(getattr(error, "body", "")).lower()
         if any(
             marker in details
             for marker in ("perday", "per_day", "per day", "daily quota")
@@ -195,21 +277,71 @@ def provider_failure(error: Exception) -> GeminiUnavailable:
         return GeminiUnavailable("quota")
     if code == 503:
         return GeminiUnavailable("overload")
-    transient = isinstance(
-        error, (httpx2.NetworkError, httpx2.RemoteProtocolError)
-    ) or code in (500, 502)
+    # Pydantic AI keeps the original transport error as the cause.
+    transient = code in (500, 502) or isinstance(
+        error.__cause__, (httpx2.NetworkError, httpx2.RemoteProtocolError)
+    )
     return GeminiUnavailable("unavailable", retryable=transient)
 
 
+@dataclass
+class Exchange:
+    """HTTP hooks and metadata for one attempt, never shared with another."""
+
+    remaining: Callable[[], float]
+    sent: bool = False
+    response: GeminiResponse | None = None
+    observation: Observation = field(default_factory=Observation)
+
+    async def before_send(self, request: httpx2.Request):
+        left = self.remaining()
+        # The SDK can resend on its own for retries, redirects or continuations.
+        if self.sent:
+            raise GeminiUnavailable("unavailable", retryable=False)
+        self.sent = True
+        request.extensions["timeout"] = httpx2.Timeout(left).as_dict()
+
+    async def after_response(self, response: httpx2.Response):
+        """Check the complete response before the SDK can continue or convert it."""
+        if response.status_code != 200:
+            return
+        content = await response.aread()
+        try:
+            body = json.loads(content, object_pairs_hook=unique_object)
+            self.observation.record(body)
+            self.response = GeminiResponse.model_validate(body)
+        except (ValueError, RecursionError):
+            raise InvalidExtraction from None
+
+    def complete(self, mapped: ModelResponse) -> Completion:
+        checked = self.response
+        texts = [p.content for p in mapped.parts if isinstance(p, TextPart)]
+        if (
+            checked is None
+            or len(texts) != len(mapped.parts)
+            or "".join(texts) != checked.text
+        ):
+            raise InvalidExtraction
+        usage = checked.usage_metadata or Usage()
+        return Completion(
+            raw=parse_response(checked.text),
+            input_tokens=usage.prompt_token_count,
+            output_tokens=usage.candidates_token_count,
+        )
+
+
 class Gemini:
+    """Structured extraction through one Pydantic AI model request per attempt."""
+
     def __init__(
         self,
-        client: Any,
+        key: str,
         model: str,
         timeout: int = 10,
         attempts: int = 1,
         clock=time.monotonic,
         sleep=time.sleep,
+        transport: httpx2.AsyncBaseTransport | None = None,
     ):
         if not model.strip():
             raise ValueError("missing model")
@@ -217,6 +349,7 @@ class Gemini:
         self.schema_version = version(self.output_schema)
         self.config_version = version(
             {
+                "adapter": ADAPTER,
                 "model": model,
                 "api": API_VERSION,
                 "options": OPTIONS,
@@ -225,18 +358,20 @@ class Gemini:
                 "sdk_attempts": SDK_ATTEMPTS,
             }
         )
-        self.client = client
+        self.key = key
         self.model = model
         self.timeout = timeout
         self.attempts = attempts
         self.clock = clock
         self.sleep = sleep
+        self.transport = transport
 
     @classmethod
     def live(cls, key: str, model: str, timeout: int, attempts: int):
         for name in (
             "google_genai",
             "google.genai",
+            "pydantic_ai",
             "httpx",
             "httpx2",
             "httpcore",
@@ -245,80 +380,101 @@ class Gemini:
             logger = logging.getLogger(name)
             logger.addHandler(logging.NullHandler())
             logger.propagate = False
-        return cls(
-            genai.Client(
-                api_key=key,
+        # The SDK warns about unknown labels by printing them.
+        warnings.filterwarnings("ignore", module=r"google\.genai")
+        return cls(key, model, timeout, attempts)
+
+    async def _request(self, contents: str, exchange: Exchange) -> ModelResponse:
+        # An async client belongs to one event loop, so each attempt owns both.
+        async with httpx2.AsyncClient(
+            transport=self.transport,
+            event_hooks={
+                "request": [exchange.before_send],
+                "response": [exchange.after_response],
+            },
+        ) as http:
+            client = genai.Client(
+                api_key=self.key,
                 http_options=types.HttpOptions(
                     api_version=API_VERSION,
+                    httpx_async_client=http,
                     retry_options=types.HttpRetryOptions(attempts=SDK_ATTEMPTS),
                 ),
-            ),
-            model,
-            timeout,
-            attempts,
-        )
+            )
+            try:
+                left = exchange.remaining()
+                return await model_request(
+                    GoogleModel(self.model, provider=GoogleProvider(client=client)),
+                    [ModelRequest([UserPromptPart(contents)], instructions=SYSTEM)],
+                    model_settings={
+                        "timeout": left,
+                        "request_timeout": left,
+                        "max_retries": SDK_ATTEMPTS - 1,
+                    },
+                    model_request_parameters=ModelRequestParameters(
+                        output_mode="native",
+                        output_object=OutputObjectDefinition(self.output_schema),
+                    ),
+                    # Ignore any global instrumentation, which can record text.
+                    instrument=False,
+                )
+            finally:
+                # The SDK also opens a synchronous client, which is never used.
+                client.close()
 
-    def extract(self, context: Context) -> Completion:
+    def _generate(self, contents: str, exchange: Exchange) -> Completion:
+        # Runs in the worker, so time spent queued counts against the deadline.
+        exchange.remaining()
+        try:
+            return exchange.complete(asyncio.run(self._request(contents, exchange)))
+        except (InvalidExtraction, GeminiUnavailable):
+            raise
+        except Exception as error:  # noqa: BLE001 - wrapped by several libraries
+            failure = provider_failure(error)
+            if exchange.response is None or failure.reason == "timeout":
+                raise failure from None
+            # The response arrived intact but could not be mapped or parsed.
+            raise InvalidExtraction from None
+
+    def extract(
+        self, context: Context, *, observation: Observation | None = None
+    ) -> Completion:
         deadline = self.clock() + budget(self.timeout)
 
-        def remaining_ms() -> int:
-            left = int((deadline - self.clock()) * 1000)
-            if left < 1:
+        def remaining() -> float:
+            left = deadline - self.clock()
+            if left < 0.001:
                 raise GeminiUnavailable("timeout")
             return left
 
-        # Put the current message last so earlier exchanges are not read as new input.
-        data = context.model_dump(mode="json")
-        data["text"] = data.pop("text")
-        contents = json.dumps(data, ensure_ascii=False)
-
-        def generate():
-            # Runs in the worker, so time spent queued counts against the deadline.
-            options = types.HttpOptions(
-                retry_options=types.HttpRetryOptions(attempts=SDK_ATTEMPTS)
-            )
-            config = types.GenerateContentConfig(
-                system_instruction=SYSTEM,
-                response_json_schema=self.output_schema,
-                **OPTIONS,
-                http_options=options,
-            )
-            config.http_options = options.model_copy(update={"timeout": remaining_ms()})
-            return self.client.models.generate_content(
-                model=self.model, contents=contents, config=config
-            )
-
+        contents = encode_context(context)
         for attempt in range(self.attempts):
-            future = _pool.submit(generate)
+            exchange = Exchange(remaining)
+            future = _pool.submit(self._generate, contents, exchange)
+            completion = failure = None
             try:
-                r = future.result(timeout=remaining_ms() / 1000)
-            except Exception as error:  # noqa: BLE001 - isolate all SDK errors at the boundary
+                completion = future.result(timeout=remaining())
+            except InvalidExtraction:
+                pass
+            except Exception as error:  # noqa: BLE001 - isolate all provider errors at the boundary
                 future.cancel()
                 failure = provider_failure(error)
+            # A worker that outlives its caller must not report into a later attempt.
+            if observation is not None and future.done():
+                vars(observation).update(vars(exchange.observation))
+            # Raise outside the handlers so no provider error stays attached.
+            if failure:
                 delay = min(1, 0.2 * 2 ** min(attempt, 3))
                 if (
                     not failure.retryable
                     or attempt + 1 >= self.attempts
                     or self.clock() + delay >= deadline
                 ):
-                    raise failure from None
+                    raise failure
                 self.sleep(delay)
                 continue
-            try:
-                # The SDK's .text accessor silently skips non-text parts.
-                response = GeminiResponse.model_validate(
-                    r.model_dump(exclude_none=True, exclude={"sdk_http_response"})
-                )
-                usage = response.usage_metadata
-                completion = Completion(
-                    raw=parse_response(response.text),
-                    input_tokens=usage.prompt_token_count if usage else None,
-                    output_tokens=usage.candidates_token_count if usage else None,
-                )
-            except (ValueError, TypeError, AttributeError, InvalidExtraction):
-                completion = None
             # An expired deadline takes precedence over an invalid response.
-            remaining_ms()
+            remaining()
             if completion is None:
                 raise InvalidExtraction
             return completion
