@@ -32,29 +32,6 @@ Without a name, a fresh ID is printed. A resume requires the revision, dependenc
 - `results.json` holds every attempt and complete extractions of the synthetic cases, including quoted text. Keep it local.
 - `trace.json` holds case, attempt and validation timings, outcome codes and token counts, without content.
 
-### Compare two runs offline
-
-```sh
-PYTHONPATH=src .venv/bin/python -m evals.report --baseline <direct run> --replacement <pydantic run>
-```
-
-The report makes no model calls and changes no files. It verifies saved scores against the original cases and scorer, then prints Markdown without messages, quotes or field values. Save it with `> .evals/comparison.md`. Exit code 2 means the evidence was rejected. Exit code 0 means only that a report was produced.
-
-- `--checks <file>` adds [reviewer checks](specs/002-migrate-pydantic-ai/contracts/comparison.md#evidence-for-owner-review).
-- `--evals` adds the same outcomes as a Pydantic Evals table.
-- `--simulated` labels modified copies and withholds the live targets.
-
-Read the two targets separately. **Replacement 25/25** asks whether every case passed. **Zero regressions** asks whether any case that passed in the baseline now fails, and needs 25 comparable pairs. A missing result is a gap, not a failure. Neither target accepts the migration, which remains the release owner's decision.
-
-Only the requested model ID (`GEMINI_MODEL`) decides whether the models match. The returned version can change behind an alias or be absent, so differences are shown as notices. Other differing conditions, such as prompt, schema, timeout or pacing, make the pairs incomparable.
-
-Two adapter differences do not affect comparability:
-
-- The replacement asks for text output explicitly. That is Gemini's default, which the direct adapter relied on.
-- The direct adapter kept one synchronous client. The replacement opens an asynchronous client for each attempt, so its call time includes setup and a new connection. Consider this when reading time differences.
-
-To repeat both live runs, check out each `git_sha` from the manifests in its own clean checkout. Run `make setup` there, use the same private model, timeout and pacing settings, and choose fresh run IDs. Bring both run folders under `.evals/` in the replacement checkout to compare them. Fresh results can vary. To reproduce an original report, use its saved folders at the replacement revision.
-
 For live use supply GEMINI_API_KEY and an explicit GEMINI_MODEL privately. The service also needs DATABASE_URL and INTAKE_SERVICE_TOKEN. Use positive integers for GEMINI_TIMEOUT_SECONDS (10 total), GEMINI_MAX_ATTEMPTS (1 including first), INTAKE_LOCK_TIMEOUT_SECONDS (2) and INTAKE_TIMEOUT_SECONDS (20 for the entire message or operator command, including database work and extraction). The shorter remaining limit applies at each step. Retry an unavailable operation with the original ID. Start behind a protected tunnel with
 `uv run --no-project --env-file .env python -m uvicorn ai_sales_agent.api:app --app-dir src --host 127.0.0.1 --no-access-log`. Never expose the endpoint publicly.
 
