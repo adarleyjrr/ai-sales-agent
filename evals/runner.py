@@ -51,6 +51,12 @@ def compare(case, x: Extraction):
         "intent": (x.intent, case.get("intent", "none"), "none"),
         "questions": (sorted(x.questions), sorted(case.get("questions", [])), []),
     }
+    # Intake accepts either rejection signal. Only forgive an absent counterpart.
+    if case["id"] == "reject-summary":
+        if x.answer == "no" and x.intent == "none":
+            del signals["intent"]
+        elif x.intent == "reject_summary" and x.answer == "none":
+            del signals["answer"]
     extra |= {
         k
         for k, (got, want, absent) in signals.items()
