@@ -76,6 +76,27 @@ def test_results():
     assert failed.attempts[1].reason == "unavailable"
 
 
+@pytest.mark.parametrize(
+    "raw, status",
+    [
+        (output(answer="no"), "passed"),
+        (output(intent="reject_summary"), "passed"),
+        (output(answer="no", intent="reject_summary"), "passed"),
+        (output(), "discrepancy"),
+        (output(answer="no", intent="request_person"), "discrepancy"),
+        (output(intent="reject_summary", questions=["Não"]), "discrepancy"),
+        (output(answer="yes", intent="reject_summary"), "invalid_extraction"),
+        (output(answer="no", intent="approve_summary"), "invalid_extraction"),
+    ],
+)
+def test_reject_summary_signals(raw, status):
+    result = evaluate(**{"reject-summary": raw})
+    row = next(r for r in result.outcomes if r.case_id == "reject-summary")
+    assert row.status == status
+    if status == "passed":
+        assert row.extraction and row.extraction.model_dump() == raw
+
+
 def test_discrepancy_keeps_distinct_signals_with_identical_scores():
     observed = []
     for raw in (output(answer="no", intent="reject_summary"), output()):
@@ -102,6 +123,7 @@ QUESTION = "O tecido dos uniformes é antialérgico?"
             [],
         ),
         ("approve-summary", output(), {"signal": ["answer", "intent"]}, []),
+        ("approve-summary", output(answer="yes"), {"signal": ["intent"]}, []),
         (
             "reject-summary",
             output(answer="yes", intent="approve_summary"),
