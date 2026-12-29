@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 import warnings
@@ -214,6 +215,8 @@ OPTIONS: dict[str, str | list[str] | dict[str, bool]] = {
     "response_modalities": ["TEXT"],
 }
 SDK_ATTEMPTS = 1
+# Gemini rejects requests that ask for a shorter server deadline, in seconds.
+MIN_SERVER_DEADLINE = 10
 
 
 @dataclass
@@ -300,6 +303,10 @@ class Exchange:
             raise GeminiUnavailable("unavailable", retryable=False)
         self.sent = True
         request.extensions["timeout"] = httpx2.Timeout(left).as_dict()
+        # The caller and transport still stop when the remaining time runs out.
+        request.headers["x-server-timeout"] = str(
+            max(MIN_SERVER_DEADLINE, math.ceil(left))
+        )
 
     async def after_response(self, response: httpx2.Response):
         """Check the complete response before the SDK can continue or convert it."""

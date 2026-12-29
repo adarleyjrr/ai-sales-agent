@@ -332,6 +332,26 @@ def test_retry_shares_one_decreasing_budget(clock, error):
     assert wire.timeouts == pytest.approx([2, 1.3, 0.4])
 
 
+def test_retry_never_asks_for_a_server_deadline_gemini_rejects(clock):
+    def advance(seconds):
+        clock.return_value += seconds
+
+    def overloaded(request):
+        advance(3)
+        return httpx2.Response(503, json={"error": {"code": 503}})
+
+    def strict(request):
+        if int(request.headers["x-server-timeout"]) < 10:
+            return httpx2.Response(400, json={"error": {"code": 400}})
+        return httpx2.Response(200, json=envelope())
+
+    wire = Wire(overloaded, strict)
+    extractor = provider(wire, attempts=2, clock=clock, sleep=advance)
+    assert extractor.extract(Context(text="oi")).raw == output()
+    # The transport keeps the real remaining time.
+    assert wire.timeouts == pytest.approx([10, 6.8])
+
+
 def test_backoff_is_capped_and_stops_when_it_cannot_fit(clock):
     waits = []
 
@@ -530,16 +550,17 @@ def test_work_before_call_uses_extraction_deadline(
         assert wire.timeouts == pytest.approx([10])
 
 
-@pytest.mark.parametrize("elapsed, timeout", [(6, 10), (14, 6)])
+@pytest.mark.parametrize("elapsed, timeout", [(0, 15), (6, 14), (14, 6)])
 def test_extraction_uses_smaller_of_its_limit_and_remaining_operation(
     chat, clock, elapsed, timeout
 ):
     wire = Wire()
     with ports.operation(chat.store, chat.id, chat.caller):
         clock.return_value = elapsed
-        provider(wire, clock=clock).extract(Context(text="oi"))
+        provider(wire, timeout=15, clock=clock).extract(Context(text="oi"))
     assert wire.timeouts == [timeout]
-    assert wire.requests[0].headers["x-server-timeout"] == str(timeout)
+    # Gemini rejects server deadlines under 10 seconds.
+    assert wire.requests[0].headers["x-server-timeout"] == str(max(10, timeout))
 
 
 def test_wire_contract_matches_direct_baseline(monkeypatch):

@@ -26,7 +26,7 @@ Preserve [Extractor.extract(Context) → Completion](../../../src/ai_sales_agent
 | --- | --- |
 | Operation | Keep the 20 s default total, including lock, history and storage, and 2 s default lock cap. Use existing positive settings. |
 | Extraction | Start before serialization using the smaller of remaining operation time and `GEMINI_TIMEOUT_SECONDS` (default 10 s). Share that deadline across queueing, preparation, calls, waits and adapter validation. The caller bounds the wait independently of the worker. |
-| Attempt | Pass the remaining positive budget to the request and transport, never a zero or rounded-up timeout. Stop below 1 ms. One HTTP generation per attempt, with no hidden transport retries or continuations. Cancel on expiry and ignore late results. Workers receive no transaction. |
+| Attempt | Pass the remaining positive budget to the request and transport, never a zero or rounded-up timeout. The advisory `X-Server-Timeout` header alone is at least 10 s because Gemini rejects shorter values. Stop below 1 ms. One HTTP generation per attempt, with no hidden transport retries or continuations. Cancel on expiry and ignore late results. Workers receive no transaction. |
 | Service retry | Keep `GEMINI_MAX_ATTEMPTS` (default 1, including the first call). For retryable provider errors only, retain exponential delay starting at 0.2 s, capped at 1 s. Skip another attempt if the delay or call cannot fit. |
 | Failure | Preserve sanitized quota, daily quota, overload, timeout and unavailable classifications through wrapped exceptions. Return 503 for availability failures and 502 for invalid output. Expiry takes priority over invalid output. A failed turn can retry with the same ID. |
 
